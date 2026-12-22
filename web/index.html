@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ProjTouch</title>
+  <style>
+    :root {
+      --bg: #111318;
+      --panel: #1b1f27;
+      --text: #f3f5f8;
+      --muted: #9aa3b2;
+      --accent: #3b82f6;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+    }
+    .card {
+      max-width: 720px;
+      margin: 0 auto 16px;
+      background: var(--panel);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input, button, select {
+      font: inherit;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid #323946;
+      background: #111318;
+      color: var(--text);
+    }
+    button { background: var(--accent); border: none; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #2c3340; }
+    #calOverlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: #ff0000;
+      z-index: 999;
+    }
+    .bracket {
+      position: fixed;
+      width: 64px;
+      height: 64px;
+      border: 8px solid #ffffff;
+    }
+    .tl { top: 24px; left: 24px; border-right: 0; border-bottom: 0; }
+    .tr { top: 24px; right: 24px; border-left: 0; border-bottom: 0; }
+    .br { bottom: 24px; right: 24px; border-left: 0; border-top: 0; }
+    .bl { bottom: 24px; left: 24px; border-right: 0; border-top: 0; }
+    video, canvas.preview {
+      width: 100%;
+      max-height: 360px;
+      border-radius: 8px;
+      background: #000;
+      margin-top: 12px;
+    }
+    .muted { color: var(--muted); font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>ProjTouch</h1>
+    <p class="muted">Enter a 6-character pairing code, choose your role, and connect.</p>
+    <div class="row">
+      <select id="role">
+        <option value="sender">Phone (Camera Sender)</option>
+        <option value="tablet">Tablet (Display + Receiver)</option>
+      </select>
+      <input id="code" maxlength="6" placeholder="PAIR CODE" style="text-transform:uppercase;width:130px" />
+      <input id="signalUrl" value="wss://YOUR-SERVER.onrender.com" style="flex:1;min-width:220px" />
+      <button id="connectBtn">Connect</button>
+    </div>
+    <p id="status" class="muted">Status: Disconnected</p>
+  </div>
+
+  <div class="card" id="senderPanel">
+    <h2>Sender Camera &amp; Calibration</h2>
+    <div class="row">
+      <button id="startCamBtn" class="secondary">Start Rear Camera</button>
+      <button id="autoCalBtn">Auto-Calibrate Quad</button>
+    </div>
+    <video id="video" playsinline autoplay muted></video>
+    <canvas id="previewCanvas" class="preview"></canvas>
+  </div>
+
+  <div class="card" id="tabletPanel">
+    <h2>Tablet Calibration &amp; Bridge</h2>
+    <div class="row">
+      <button id="calGateBtn">Show Red Calibration Frame</button>
+      <input id="bridgeToken" placeholder="Local companion token" />
+    </div>
+    <p class="muted">Security: Only pair with your own phone; local bridge binds to 127.0.0.1.</p>
+  </div>
+
+  <div id="calOverlay">
+    <div class="bracket tl"></div>
+    <div class="bracket tr"></div>
+    <div class="bracket br"></div>
+    <div class="bracket bl"></div>
+    <button id="exitCalBtn" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#000">
+      Exit Calibration
+    </button>
+  </div>
+
+  <script type="module">
+    import { sortCorners, computeHomography, applyHomography } from "./math.js";
+
+    const statusEl = document.getElementById("status");
+    const calOverlay = document.getElementById("calOverlay");
+    const video = document.getElementById("video");
+    const previewCanvas = document.getElementById("previewCanvas");
+    const ctx = previewCanvas.getContext("2d", { willReadFrequently: true });
+
+    let homography = null;
+    let signalingSocket = null;
+
+    document.getElementById("connectBtn").addEventListener("click", () => {
+      const code = document.getElementById("code").value.trim().toUpperCase();
+      const url = document.getElementById("signalUrl").value.trim();
+      if (!code) return alert("Enter a pairing code first.");
+      signalingSocket = new WebSocket(url);
+      signalingSocket.onopen = () => {
+        signalingSocket.send(JSON.stringify({ type: "join", code }));
+        statusEl.textContent = `Status: Joined room ${code}`;
+      };
+      signalingSocket.onerror = () => {
+        statusEl.textContent = "Status: Signaling connection error";
+      };
+    });
+
+    document.getElementById("startCamBtn").addEventListener("click", async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false,
+      });
+      video.srcObject = stream;
+      statusEl.textContent = "Status: Rear camera active";
+    });
+
+    document.getElementById("calGateBtn").addEventListener("click", () => {
+      const ok = confirm("Is the projection surface flat and unobstructed?");
+      if (!ok) {
+        statusEl.textContent = "Status: Calibration aborted (surface not confirmed flat)";
+        return;
+      }
+      calOverlay.style.display = "block";
+    });
+
+    document.getElementById("exitCalBtn").addEventListener("click", () => {
+      calOverlay.style.display = "none";
+    });
+
+    document.getElementById("autoCalBtn").addEventListener("click", () => {
+      if (!video.videoWidth) return alert("Start the rear camera first.");
+      previewCanvas.width = video.videoWidth;
+      previewCanvas.height = video.videoHeight;
+      ctx.drawImage(video, 0, 0);
+      const img = ctx.getImageData(0, 0, previewCanvas.width, previewCanvas.height);
+
+      // Placeholder corner extraction hook; replace with averaged red-quad detector
+      const sampleCorners = [
+        { x: 0, y: 0 },
+        { x: img.width, y: 0 },
+        { x: img.width, y: img.height },
+        { x: 0, y: img.height },
+      ];
+      const sorted = sortCorners(sampleCorners);
+      homography = computeHomography(sorted);
+      const testPt = applyHomography(homography, img.width * 0.5, img.height * 0.5);
+      statusEl.textContent = `Status: Homography ready (center=${testPt.x.toFixed(2)}, ${testPt.y.toFixed(2)})`;
+    });
+  </script>
+</body>
+</html>
