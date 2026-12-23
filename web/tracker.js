@@ -54,37 +54,25 @@ export async function initHandTracker() {
     "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm"
   );
 
-  const baseOptions = {
-    modelAssetPath: MODEL_URL,
-    delegate: "GPU",
-  };
-
-  try {
-    landmarker = await HandLandmarker.createFromOptions(vision, {
-      baseOptions,
-      runningMode: "VIDEO",
-      numHands: 1,
-      minHandDetectionConfidence: 0.6,
-      minHandPresenceConfidence: 0.6,
-      minTrackingConfidence: 0.6,
-    });
-    activeDelegate = "GPU";
-  } catch {
-    landmarker = await HandLandmarker.createFromOptions(vision, {
-      baseOptions: {
-        modelAssetPath: MODEL_URL,
-        delegate: "CPU",
-      },
-      runningMode: "VIDEO",
-      numHands: 1,
-      minHandDetectionConfidence: 0.6,
-      minHandPresenceConfidence: 0.6,
-      minTrackingConfidence: 0.6,
-    });
-    activeDelegate = "CPU";
+  for (const delegate of ["GPU", "CPU"]) {
+    try {
+      landmarker = await HandLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: MODEL_URL,
+          delegate,
+        },
+        runningMode: "VIDEO",
+        numHands: 1,
+        minHandDetectionConfidence: 0.6,
+        minHandPresenceConfidence: 0.6,
+        minTrackingConfidence: 0.6,
+      });
+      activeDelegate = delegate;
+      return landmarker;
+    } catch {
+      if (delegate === "CPU") throw new Error("Failed to initialize HandLandmarker");
+    }
   }
-
-  return landmarker;
 }
 
 export function getTrackerDelegate() {

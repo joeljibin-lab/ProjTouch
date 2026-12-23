@@ -1,6 +1,4 @@
-// web/math.js
 export function sortCorners(pts) {
-  // pts: array of 4 {x, y}
   const bySum = [...pts].sort((a, b) => a.x + a.y - (b.x + b.y));
   const tl = bySum[0];
   const br = bySum[3];
@@ -10,7 +8,6 @@ export function sortCorners(pts) {
   return [tl, tr, br, bl];
 }
 
-// Gaussian elimination to solve 8x8 linear system for homography H (h33 = 1)
 function solve8x8(A, b) {
   const n = 8;
   const M = A.map((row, i) => [...row, b[i]]);
@@ -32,7 +29,6 @@ function solve8x8(A, b) {
 }
 
 export function computeHomography(srcPts) {
-  // srcPts: [TL, TR, BR, BL] in camera pixel coords
   const dstPts = [
     { x: 0, y: 0 },
     { x: 1, y: 0 },

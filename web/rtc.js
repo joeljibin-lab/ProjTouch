@@ -1,16 +1,10 @@
 const DEFAULT_ICE = [
   { urls: "stun:stun.l.google.com:19302" },
-  // Optional TURN entry for cross-NAT P2P:
-  // {
-  //   urls: ["turn:YOUR_TURN_HOST:3478", "turns:YOUR_TURN_HOST:5349"],
-  //   username: "YOUR_USERNAME",
-  //   credential: "YOUR_PASSWORD",
-  // },
 ];
 
 export class ProjTouchRTC {
   constructor({ role, onMessage, onStateChange, onLog, iceServers = DEFAULT_ICE }) {
-    this.role = role; // "sender" | "tablet"
+    this.role = role;
     this.onMessage = onMessage;
     this.onStateChange = onStateChange;
     this.onLog = onLog ?? (() => {});
