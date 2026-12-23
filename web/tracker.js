@@ -30,19 +30,19 @@ function isIndexPointing(lm) {
   const pinkyPip = lm[18];
   const pinkyTip = lm[20];
 
+  // Slightly relaxed extension & curl ratios for natural hand angles
   const indexExtended =
-    dist2D(indexTip, wrist) > dist2D(indexPip, wrist) * 1.12 &&
-    dist2D(indexTip, indexMcp) > dist2D(indexPip, indexMcp) * 1.08;
+    dist2D(indexTip, wrist) > dist2D(indexPip, wrist) * 1.07 &&
+    dist2D(indexTip, indexMcp) > dist2D(indexPip, indexMcp) * 1.04 &&
+    dist2D(indexTip, indexMcp) > dist2D(wrist, indexMcp) * 0.45;
 
-  const middleCurled = dist2D(middleTip, wrist) < dist2D(middlePip, wrist) * 1.05;
-  const ringCurled = dist2D(ringTip, wrist) < dist2D(ringPip, wrist) * 1.05;
-  const pinkyCurled = dist2D(pinkyTip, wrist) < dist2D(pinkyPip, wrist) * 1.05;
+  const middleCurled = dist2D(middleTip, wrist) < dist2D(middlePip, wrist) * 1.12;
+  const ringCurled = dist2D(ringTip, wrist) < dist2D(ringPip, wrist) * 1.12;
+  const pinkyCurled = dist2D(pinkyTip, wrist) < dist2D(pinkyPip, wrist) * 1.14;
 
-  // Also guard against thumb sticking straight out like a gun/L-shape
   const thumbTip = lm[4];
-  const thumbToIndexMcp = dist2D(thumbTip, middleMcp);
   const handScale = Math.max(dist2D(wrist, middleMcp), 1e-4);
-  const thumbTucked = thumbToIndexMcp / handScale < 0.95;
+  const thumbTucked = dist2D(thumbTip, middleMcp) / handScale < 1.02;
 
   return indexExtended && middleCurled && ringCurled && pinkyCurled && thumbTucked;
 }
@@ -75,19 +75,38 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
   const ctx = canvasEl ? canvasEl.getContext("2d") : null;
 
   let baselineRelZ = null;
+  let prevRelZ = null;
   let pokeActive = false;
+  let clickFiredInPoke = false;
   let pokeStartMs = 0;
   let pokeAnchor = null;
   let maxDrift = 0;
   let lastClickMs = -9999;
+  let hoverSinceMs = 0;
+  let armedForNextClick = true;
 
-  // Tune these if your camera angle differs
-  const POKE_ENTER_DELTA_Z = -0.055; // more negative = closer to camera
-  const POKE_EXIT_DELTA_Z = -0.025;
-  const MAX_POKE_DRIFT = 0.06;
-  const MIN_POKE_MS = 70;
-  const MAX_POKE_MS = 700;
-  const CLICK_COOLDOWN_MS = 260;
+  const POKE_ENTER_DELTA_Z = -0.055;
+  const POKE_EXIT_DELTA_Z = -0.02;
+  const MAX_INSTANT_Z_JUMP = 0.14; // filters palm-occlusion depth flips
+  const MAX_POKE_DRIFT = 0.055; // sliding sideways cancels poke
+  const MIN_POKE_MS = 65;
+  const MAX_POKE_MS = 650;
+  const CLICK_COOLDOWN_MS = 350;
+  const REARM_HOVER_MS = 180;
+
+  const resetPoke = (relZ, rearm = false) => {
+    pokeActive = false;
+    clickFiredInPoke = false;
+    pokeAnchor = null;
+    maxDrift = 0;
+    if (relZ !== null && Number.isFinite(relZ)) {
+      baselineRelZ = relZ;
+    }
+    if (rearm) {
+      armedForNextClick = false;
+      hoverSinceMs = 0;
+    }
+  };
 
   const loop = (now) => {
     if (videoEl.readyState >= 2 && videoEl.currentTime !== lastVideoTime) {
@@ -117,19 +136,42 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
         const handScale = Math.max(dist2D(wrist, middleMcp), 1e-4);
         const pointing = isIndexPointing(lm);
 
-        // Normalize depth roughly by hand scale so distance changes hurt less
-        const relZ = ((indexTip.z ?? 0) - (wrist.z ?? 0)) / Math.max(handScale * 4, 0.25);
+        const relZ =
+          ((indexTip.z ?? 0) - (wrist.z ?? 0)) / Math.max(handScale * 4, 0.25);
+        const zStep = prevRelZ === null ? 0 : Math.abs(relZ - prevRelZ);
+        prevRelZ = relZ;
+
+        const likelyOcclusionFlip = zStep > MAX_INSTANT_Z_JUMP;
 
         if (!pokeActive) {
-          baselineRelZ = baselineRelZ === null ? relZ : baselineRelZ * 0.92 + relZ * 0.08;
+          if (!likelyOcclusionFlip) {
+            baselineRelZ =
+              baselineRelZ === null ? relZ : baselineRelZ * 0.9 + relZ * 0.1;
+          }
+          if (pointing && !likelyOcclusionFlip) {
+            if (hoverSinceMs === 0) hoverSinceMs = now;
+            if (now - hoverSinceMs >= REARM_HOVER_MS && now - lastClickMs >= CLICK_COOLDOWN_MS) {
+              armedForNextClick = true;
+            }
+          } else {
+            hoverSinceMs = 0;
+          }
         }
 
         const deltaZ = relZ - (baselineRelZ ?? relZ);
         let clickEvent = false;
         let gesture = pointing ? "hover" : "idle";
 
-        if (pointing && !pokeActive && deltaZ < POKE_ENTER_DELTA_Z) {
+        if (
+          armedForNextClick &&
+          pointing &&
+          !likelyOcclusionFlip &&
+          !pokeActive &&
+          deltaZ < POKE_ENTER_DELTA_Z &&
+          now - lastClickMs >= CLICK_COOLDOWN_MS
+        ) {
           pokeActive = true;
+          clickFiredInPoke = false;
           pokeStartMs = now;
           pokeAnchor = { x: indexTip.x, y: indexTip.y };
           maxDrift = 0;
@@ -137,32 +179,38 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
         } else if (pokeActive) {
           const drift = pokeAnchor ? dist2D(pokeAnchor, indexTip) : 0;
           if (drift > maxDrift) maxDrift = drift;
-          gesture = "poke";
 
           const duration = now - pokeStartMs;
-          const released = !pointing || deltaZ > POKE_EXIT_DELTA_Z || duration > MAX_POKE_MS;
+          const slidAway = drift > MAX_POKE_DRIFT;
+          const timedOut = duration > MAX_POKE_MS;
+          const recovered = deltaZ > POKE_EXIT_DELTA_Z;
 
-          if (released) {
+          if (likelyOcclusionFlip || slidAway || timedOut) {
+            // Cancel without firing a click so moving parallel never stays stuck green
+            resetPoke(relZ, true);
+            gesture = pointing ? "hover" : "idle";
+          } else if (!pointing || recovered) {
             if (
+              !clickFiredInPoke &&
               duration >= MIN_POKE_MS &&
-              duration <= MAX_POKE_MS &&
-              maxDrift <= MAX_POKE_DRIFT &&
-              now - lastClickMs > CLICK_COOLDOWN_MS
+              now - lastClickMs >= CLICK_COOLDOWN_MS
             ) {
               clickEvent = true;
-              gesture = "click";
+              clickFiredInPoke = true;
               lastClickMs = now;
+              gesture = "click";
             }
-            pokeActive = false;
-            pokeAnchor = null;
-            baselineRelZ = relZ;
+            resetPoke(relZ, true);
+          } else {
+            gesture = clickFiredInPoke ? "hover" : "poke";
           }
         }
 
         const dwellMs = pokeActive ? Math.round(now - pokeStartMs) : 0;
+        const showGreen = pokeActive && !clickFiredInPoke;
 
         if (ctx && canvasEl) {
-          ctx.fillStyle = pokeActive ? "#22c55e" : pointing ? "#38bdf8" : "#94a3b8";
+          ctx.fillStyle = showGreen ? "#22c55e" : pointing ? "#38bdf8" : "#94a3b8";
           for (const pt of lm) {
             ctx.beginPath();
             ctx.arc(pt.x * canvasEl.width, pt.y * canvasEl.height, 4, 0, Math.PI * 2);
@@ -173,7 +221,7 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
         onFrame?.({
           detected: true,
           pointing,
-          pinch: pokeActive, // keeps compatibility with existing readout
+          pinch: showGreen,
           gesture,
           clickEvent,
           x: indexTip.x,
@@ -182,9 +230,8 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
           dwellMs,
         });
       } else {
-        pokeActive = false;
-        pokeAnchor = null;
-        baselineRelZ = null;
+        resetPoke(null, true);
+        prevRelZ = null;
         onFrame?.({
           detected: false,
           pointing: false,
