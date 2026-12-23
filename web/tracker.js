@@ -92,8 +92,8 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
   const MAX_POKE_DRIFT = 0.085; // allows minor wall-touch slip before cancelling
   const MIN_POKE_MS = 65;
   const MAX_POKE_MS = 750;
-  const CLICK_COOLDOWN_MS = 220;
-  const REARM_HOVER_MS = 100;
+  const CLICK_COOLDOWN_MS = 450;
+  const REARM_HOVER_MS = 180;
 
   const resetPoke = (relZ, rearm = false, reason = "none") => {
     pokeActive = false;
@@ -145,38 +145,40 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
 
         const likelyOcclusionFlip = zStep > MAX_INSTANT_Z_JUMP;
 
+        const deltaZ = relZ - (baselineRelZ ?? relZ);
+        const cooldownReady = now - lastClickMs >= CLICK_COOLDOWN_MS;
+        const depthRecovered = deltaZ > POKE_EXIT_DELTA_Z;
+
         if (!pokeActive) {
-          if (!likelyOcclusionFlip) {
+          if (!likelyOcclusionFlip && pointing && depthRecovered) {
             baselineRelZ =
               baselineRelZ === null ? relZ : baselineRelZ * 0.9 + relZ * 0.1;
           }
-          if (pointing && !likelyOcclusionFlip) {
+          if (pointing && !likelyOcclusionFlip && cooldownReady && depthRecovered) {
             if (hoverSinceMs === 0) hoverSinceMs = now;
-            if (
-              now - hoverSinceMs >= REARM_HOVER_MS &&
-              now - lastClickMs >= CLICK_COOLDOWN_MS
-            ) {
+            if (now - hoverSinceMs >= REARM_HOVER_MS) {
               armedForNextClick = true;
             }
           } else {
             hoverSinceMs = 0;
+            armedForNextClick = false;
           }
         }
 
-        const deltaZ = relZ - (baselineRelZ ?? relZ);
         let clickEvent = false;
         let gesture = pointing ? "hover" : "idle";
 
         if (
           armedForNextClick &&
+          cooldownReady &&
           pointing &&
           !likelyOcclusionFlip &&
           !pokeActive &&
-          deltaZ < POKE_ENTER_DELTA_Z &&
-          now - lastClickMs >= CLICK_COOLDOWN_MS
+          deltaZ < POKE_ENTER_DELTA_Z
         ) {
           pokeActive = true;
           clickFiredInPoke = false;
+          armedForNextClick = false;
           pokeStartMs = now;
           pokeAnchor = { x: indexTip.x, y: indexTip.y };
           maxDrift = 0;
