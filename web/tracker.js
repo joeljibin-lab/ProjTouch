@@ -96,14 +96,14 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
   let armedForNextClick = true;
   let lastCancelReason = "none";
 
-  const POKE_ENTER_DELTA_Z = -0.035;
-  const POKE_EXIT_DELTA_Z = -0.012;
-  const MAX_INSTANT_Z_JUMP = 0.28;
-  const MAX_POKE_DRIFT = 0.12;
-  const MIN_POKE_MS = 40;
-  const MAX_POKE_MS = 850;
-  const CLICK_COOLDOWN_MS = 400;
-  const REARM_HOVER_MS = 90;
+  const POKE_ENTER_DELTA_Z = -0.024;
+  const POKE_EXIT_DELTA_Z = -0.004;
+  const MAX_INSTANT_Z_JUMP = 0.35;
+  const MAX_POKE_DRIFT = 0.18;
+  const MIN_POKE_MS = 30;
+  const MAX_POKE_MS = 1000;
+  const CLICK_COOLDOWN_MS = 280;
+  const REARM_HOVER_MS = 50;
 
   const resetPoke = (relZ, rearm = false, reason = "none") => {
     pokeActive = false;
@@ -111,8 +111,10 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
     pokeAnchor = null;
     maxDrift = 0;
     lastCancelReason = reason;
+    // Keep baseline slightly behind the poked depth so pulling back re-arms cleanly
     if (relZ !== null && Number.isFinite(relZ)) {
-      baselineRelZ = relZ;
+      baselineRelZ =
+        baselineRelZ === null ? relZ : Math.max(baselineRelZ, relZ + 0.015);
     }
     if (rearm) {
       armedForNextClick = false;
@@ -169,17 +171,18 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
         const depthRecovered = deltaZ > POKE_EXIT_DELTA_Z;
 
         if (!pokeActive) {
-          if (!likelyOcclusionFlip && pointing && deltaZ > 0.005) {
-            baselineRelZ = baselineRelZ * 0.96 + relZ * 0.04;
+          if (!likelyOcclusionFlip && deltaZ > 0.002) {
+            baselineRelZ = baselineRelZ * 0.94 + relZ * 0.06;
           }
-          if (pointing && !likelyOcclusionFlip && cooldownReady && depthRecovered) {
+          // Allow brief 1-frame pointing flickers without wiping re-arm progress
+          if (!likelyOcclusionFlip && cooldownReady && (pointing || hoverSinceMs > 0)) {
             if (hoverSinceMs === 0) hoverSinceMs = now;
-            if (now - hoverSinceMs >= REARM_HOVER_MS) {
+            if (now - hoverSinceMs >= REARM_HOVER_MS && depthRecovered) {
               armedForNextClick = true;
             }
           } else {
             hoverSinceMs = 0;
-            if (!pointing) armedForNextClick = false;
+            armedForNextClick = false;
           }
         }
 
