@@ -7,6 +7,7 @@ const MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task";
 
 let landmarker = null;
+let activeDelegate = null;
 let rafId = null;
 let lastVideoTime = -1;
 
@@ -30,7 +31,6 @@ function isIndexPointing(lm) {
   const pinkyPip = lm[18];
   const pinkyTip = lm[20];
 
-  // Slightly relaxed extension & curl ratios for natural hand angles
   const indexExtended =
     dist2D(indexTip, wrist) > dist2D(indexPip, wrist) * 1.05 &&
     dist2D(indexTip, indexMcp) > dist2D(indexPip, indexMcp) * 1.03 &&
@@ -54,19 +54,41 @@ export async function initHandTracker() {
     "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm"
   );
 
-  landmarker = await HandLandmarker.createFromOptions(vision, {
-    baseOptions: {
-      modelAssetPath: MODEL_URL,
-      delegate: "GPU",
-    },
-    runningMode: "VIDEO",
-    numHands: 1,
-    minHandDetectionConfidence: 0.6,
-    minHandPresenceConfidence: 0.6,
-    minTrackingConfidence: 0.6,
-  });
+  const baseOptions = {
+    modelAssetPath: MODEL_URL,
+    delegate: "GPU",
+  };
+
+  try {
+    landmarker = await HandLandmarker.createFromOptions(vision, {
+      baseOptions,
+      runningMode: "VIDEO",
+      numHands: 1,
+      minHandDetectionConfidence: 0.6,
+      minHandPresenceConfidence: 0.6,
+      minTrackingConfidence: 0.6,
+    });
+    activeDelegate = "GPU";
+  } catch {
+    landmarker = await HandLandmarker.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath: MODEL_URL,
+        delegate: "CPU",
+      },
+      runningMode: "VIDEO",
+      numHands: 1,
+      minHandDetectionConfidence: 0.6,
+      minHandPresenceConfidence: 0.6,
+      minTrackingConfidence: 0.6,
+    });
+    activeDelegate = "CPU";
+  }
 
   return landmarker;
+}
+
+export function getTrackerDelegate() {
+  return activeDelegate;
 }
 
 export async function startHandTracking(videoEl, canvasEl, onFrame) {
@@ -88,8 +110,8 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
 
   const POKE_ENTER_DELTA_Z = -0.035;
   const POKE_EXIT_DELTA_Z = -0.012;
-  const MAX_INSTANT_Z_JUMP = 0.28; // filters extreme palm-occlusion depth flips
-  const MAX_POKE_DRIFT = 0.12; // allows minor wall-touch slip before cancelling
+  const MAX_INSTANT_Z_JUMP = 0.28;
+  const MAX_POKE_DRIFT = 0.12;
   const MIN_POKE_MS = 40;
   const MAX_POKE_MS = 850;
   const CLICK_COOLDOWN_MS = 400;
@@ -122,8 +144,13 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
         canvasEl.height = videoEl.videoHeight || 480;
       }
 
-      const result = detector.detectForVideo(videoEl, now);
-      const lm = result.landmarks?.[0];
+      let result = null;
+      try {
+        result = detector.detectForVideo(videoEl, now);
+      } catch {
+        result = null;
+      }
+      const lm = result?.landmarks?.[0];
 
       if (ctx && canvasEl) {
         ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
@@ -154,7 +181,6 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
         const depthRecovered = deltaZ > POKE_EXIT_DELTA_Z;
 
         if (!pokeActive) {
-          // Only drift baseline slowly when resting back near neutral depth
           if (!likelyOcclusionFlip && pointing && deltaZ > 0.005) {
             baselineRelZ = baselineRelZ * 0.96 + relZ * 0.04;
           }
@@ -240,6 +266,7 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
           gesture,
           clickEvent,
           cancelReason: lastCancelReason,
+          delegate: activeDelegate,
           x: indexTip.x,
           y: indexTip.y,
           deltaZ,
@@ -257,6 +284,7 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
           gesture: "none",
           clickEvent: false,
           cancelReason: lastCancelReason,
+          delegate: activeDelegate,
           x: null,
           y: null,
           deltaZ: 0,
