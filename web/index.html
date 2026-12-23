@@ -382,10 +382,13 @@
           }
 
           const displayGesture = now < clickFlashUntilMs ? "click!" : lastGesture;
+          const delegate = frame.delegate ?? "cpu";
 
           trackerReadoutEl.textContent =
-            `Tracker (${space}): x=${outX.toFixed(3)} y=${outY.toFixed(3)} | ` +
-            `gesture=${displayGesture} | clicks=${clickCount} | dwell=${frame.dwellMs}ms`;
+            `Tracker (${delegate}/${space}): x=${outX.toFixed(3)} y=${outY.toFixed(3)} | ` +
+            `gesture=${displayGesture} | clicks=${clickCount} | dZ=${Number(frame.minDeltaZ || 0).toFixed(3)} ` +
+            `loom=${Number(frame.peakLoom || 0).toFixed(2)} drift=${Number(frame.maxDrift || 0).toFixed(2)} ` +
+            `err=${frame.cancelReason || "none"}`;
 
           if (frame.clickEvent || now - lastSentMs >= 33) {
             lastSentMs = now;
