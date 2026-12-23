@@ -142,11 +142,26 @@
 
     async function launchTracker() {
       trackerReadoutEl.textContent = "Tracker: loading HandLandmarker...";
+      let clickCount = 0;
+      let lastGesture = "none";
+      let clickFlashUntilMs = 0;
+
       try {
         await startHandTracking(video, previewCanvas, (frame) => {
+          const now = performance.now();
+
           if (!frame.detected) {
-            trackerReadoutEl.textContent = "Tracker: no hand detected";
+            trackerReadoutEl.textContent =
+              `Tracker: no hand detected | gesture=${lastGesture} | clicks=${clickCount}`;
             return;
+          }
+
+          if (frame.clickEvent) {
+            clickCount += 1;
+            clickFlashUntilMs = now + 400;
+          }
+          if (frame.gesture) {
+            lastGesture = frame.gesture;
           }
 
           let outX = frame.x;
@@ -164,9 +179,11 @@
             space = "cal";
           }
 
+          const displayGesture = now < clickFlashUntilMs ? "click!" : lastGesture;
+
           trackerReadoutEl.textContent =
             `Tracker (${space}): x=${outX.toFixed(3)} y=${outY.toFixed(3)} | ` +
-            `pinch=${frame.pinch} | dwell=${frame.dwellMs}ms`;
+            `gesture=${displayGesture} | clicks=${clickCount} | dwell=${frame.dwellMs}ms`;
         });
       } catch (err) {
         trackerReadoutEl.textContent = `Tracker error: ${err.message}`;
