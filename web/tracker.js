@@ -114,11 +114,11 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
   const POKE_EXIT_DELTA_Z = -0.006;
   const FAST_STEP_DELTA_Z = -0.012;
   const LOOM_ENTER_RATIO = 0.08;
-  const MIN_CLICK_DEPTH_OR_LOOM_Z = -0.024;
-  const MIN_CLICK_LOOM_RATIO = 0.1;
+  const MIN_CLICK_DEPTH_OR_LOOM_Z = -0.015;
+  const MIN_CLICK_LOOM_RATIO = 0.06;
   const MAX_INSTANT_Z_JUMP = 0.35;
-  const MAX_POKE_DRIFT = 0.16;
-  const SWEEP_SPEED_PER_MS = 0.0022;
+  const MAX_POKE_DRIFT = 0.28;
+  const SWEEP_SPEED_PER_MS = 0.0032;
   const MIN_POKE_MS = 25;
   const MAX_POKE_MS = 1200;
   const CLICK_COOLDOWN_MS = 260;
@@ -355,7 +355,37 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
         if (pokeActive && graceFramesLeft > 0) {
           graceFramesLeft -= 1;
           if (graceFramesLeft === 0) {
-            commitOrAbortPoke(null, now, "lost_hand");
+            const duration = now - pokeStartMs;
+            if (duration >= 90 && !clickFiredInPoke && now - lastClickMs >= CLICK_COOLDOWN_MS) {
+              lastClickMs = now;
+              clickFiredInPoke = true;
+              lastCancelReason = "none";
+              onFrame?.({
+                detected: false,
+                pointing: false,
+                pinch: false,
+                gesture: "click",
+                clickEvent: true,
+                cancelReason: "none",
+                delegate: activeDelegate,
+                x: pokeAnchor?.x ?? null,
+                y: pokeAnchor?.y ?? null,
+                deltaZ: minDeltaZ,
+                minDeltaZ,
+                loomRatio: peakLoom,
+                peakLoom,
+                maxDrift,
+                peakSpeed,
+                dwellMs: Math.round(duration),
+              });
+              pokeActive = false;
+              pokeAnchor = null;
+              graceFramesLeft = 0;
+              armedForNextClick = false;
+              hoverSinceMs = 0;
+            } else {
+              commitOrAbortPoke(null, now, "lost_hand");
+            }
           }
         } else if (pokeActive) {
           pokeActive = false;
