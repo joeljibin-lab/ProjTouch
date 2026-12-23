@@ -344,8 +344,10 @@
           const now = performance.now();
 
           if (!frame.detected) {
+            const delegate = frame.delegate ?? "cpu";
+            lastGesture = "none";
             trackerReadoutEl.textContent =
-              `Tracker: no hand detected | gesture=${lastGesture} | clicks=${clickCount}`;
+              `Tracker (${delegate}): no hand detected | gesture=${lastGesture} | clicks=${clickCount}`;
             sendPointerWithFallback({
               type: "pointer",
               x: null,
