@@ -193,8 +193,8 @@
     }
 
     function sendPointerWithFallback(payload) {
-      const rtcReady = rtc?.channel?.readyState === "open" && rtc?.pc?.connectionState === "connected";
-      const sentOverRtc = rtcReady ? rtc.sendPointer(payload) : false;
+      const dcOpen = rtc?.channel?.readyState === "open";
+      const sentOverRtc = dcOpen ? rtc.sendPointer(payload) : false;
       if (!sentOverRtc && signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
         signalingSocket.send(
           JSON.stringify({ code: roomCode, role: roleEl.value, ...payload })
