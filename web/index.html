@@ -193,9 +193,9 @@
     }
 
     function sendPointerWithFallback(payload) {
-      const sentOverRtc = rtc?.sendPointer(payload);
-      const shouldMirrorWs = !sentOverRtc || payload.clickEvent;
-      if (shouldMirrorWs && signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
+      const rtcReady = rtc?.channel?.readyState === "open" && rtc?.pc?.connectionState === "connected";
+      const sentOverRtc = rtcReady ? rtc.sendPointer(payload) : false;
+      if (!sentOverRtc && signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
         signalingSocket.send(
           JSON.stringify({ code: roomCode, role: roleEl.value, ...payload })
         );
@@ -288,6 +288,11 @@
         try {
           msg = JSON.parse(ev.data);
         } catch {
+          return;
+        }
+        if (msg.type === "error") {
+          const detail = msg.message || msg.reason || msg.code || "server error";
+          pushDiag(`sig:error (${detail})`);
           return;
         }
         if (msg.type === "joined") sigCounts.join += 1;
