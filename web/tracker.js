@@ -2,6 +2,14 @@ import {
   FilesetResolver,
   HandLandmarker,
 } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs";
+import {
+  applyHomography,
+  clamp01,
+  detectBlueScreenQuad,
+  isPointInQuad,
+  quadToHomography,
+  smoothQuad,
+} from "./screenQuad.js";
 
 const MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task";
@@ -11,44 +19,70 @@ let activeDelegate = null;
 let rafId = null;
 let lastVideoTime = -1;
 
+let lockedQuad = null;
+let lockedHomography = null;
+
 function dist2D(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-function clamp(v, lo, hi) {
-  return Math.max(lo, Math.min(hi, v));
+function getFingerExtensionRatios(lm) {
+  const wrist = lm[0];
+  const middleMcp = lm[9];
+  const palmScale = Math.max(dist2D(wrist, middleMcp), 1e-4);
+
+  const fingers = [
+    [5, 6, 8],    // index
+    [9, 10, 12],  // middle
+    [13, 14, 16], // ring
+    [17, 18, 20], // pinky
+  ];
+
+  const extensions = fingers.map(([, pip, tip]) => {
+    const tipDist = dist2D(lm[tip], wrist) / palmScale;
+    const pipDist = dist2D(lm[pip], wrist) / palmScale;
+    return tipDist - pipDist;
+  });
+
+  const thumbExtension = dist2D(lm[4], lm[5]) / palmScale;
+  return { extensions, thumbExtension };
 }
 
-function isIndexPointing(lm) {
-  const wrist = lm[0];
-  const indexMcp = lm[5];
-  const indexPip = lm[6];
-  const indexTip = lm[8];
+function isOpenPalm(lm) {
+  const { extensions, thumbExtension } = getFingerExtensionRatios(lm);
+  const extendedCount = extensions.filter((d) => d > 0.22).length;
+  return extendedCount >= 3 && thumbExtension > 0.22;
+}
 
-  const middleMcp = lm[9];
-  const middlePip = lm[10];
-  const middleTip = lm[12];
+function isClosedFist(lm) {
+  const { extensions, thumbExtension } = getFingerExtensionRatios(lm);
+  const curledCount = extensions.filter((d) => d < 0.09).length;
+  return curledCount >= 3 && thumbExtension < 0.58;
+}
 
-  const ringPip = lm[14];
-  const ringTip = lm[16];
+function getPalmCursor(lm) {
+  const pts = [lm[0], lm[5], lm[9], lm[13], lm[17]];
+  let x = 0;
+  let y = 0;
+  for (const p of pts) {
+    x += p.x;
+    y += p.y;
+  }
+  return { x: x / pts.length, y: y / pts.length };
+}
 
-  const pinkyPip = lm[18];
-  const pinkyTip = lm[20];
+export function setLockedScreenQuad(quad) {
+  if (quad && quad.length === 4) {
+    lockedQuad = quad.map((p) => ({ ...p }));
+    lockedHomography = quadToHomography(lockedQuad);
+  } else {
+    lockedQuad = null;
+    lockedHomography = null;
+  }
+}
 
-  const indexExtended =
-    dist2D(indexTip, wrist) > dist2D(indexPip, wrist) * 1.03 &&
-    dist2D(indexTip, indexMcp) > dist2D(indexPip, indexMcp) * 1.01 &&
-    dist2D(indexTip, indexMcp) > dist2D(wrist, indexMcp) * 0.36;
-
-  const middleCurled = dist2D(middleTip, wrist) < dist2D(middlePip, wrist) * 1.24;
-  const ringCurled = dist2D(ringTip, wrist) < dist2D(ringPip, wrist) * 1.24;
-  const pinkyCurled = dist2D(pinkyTip, wrist) < dist2D(pinkyPip, wrist) * 1.26;
-
-  const thumbTip = lm[4];
-  const handScale = Math.max(dist2D(wrist, middleMcp), 1e-4);
-  const thumbTucked = dist2D(thumbTip, middleMcp) / handScale < 1.5;
-
-  return indexExtended && middleCurled && ringCurled && pinkyCurled && thumbTucked;
+export function getLockedScreenQuad() {
+  return lockedQuad ? lockedQuad.map((p) => ({ ...p })) : null;
 }
 
 export async function initHandTracker() {
@@ -83,68 +117,50 @@ export function getTrackerDelegate() {
   return activeDelegate;
 }
 
-export async function startHandTracking(videoEl, canvasEl, onFrame) {
+export async function startHandTracking(videoEl, canvasEl, onFrame, options = {}) {
   stopHandTracking();
   const detector = await initHandTracker();
   const ctx = canvasEl ? canvasEl.getContext("2d") : null;
 
-  let baseRelZ = null;
-  let baseLoom = null;
+  const autoCalibrateQuad = options.autoCalibrateQuad ?? true;
+  const FIST_CONFIRM_MS = options.fistConfirmMs ?? 140;
+  const CLICK_COOLDOWN_MS = options.cooldownMs ?? 350;
+  const OPEN_REARM_FRAMES = options.openRearmFrames ?? 3;
+  const MISSING_RESET_FRAMES = options.missingResetFrames ?? 5;
 
-  const hist = [];
-  const MAX_HIST = 12;
+  if (options.quad) {
+    setLockedScreenQuad(options.quad);
+  }
 
-  let pokeActive = false;
-  let pokeStartMs = 0;
-  let pokePeakMs = 0;
-  let pokeAnchor = null;
-  let pokeMinZ = 0;
-  let pokeMaxLoom = 0;
-  let pokeMaxDrift = 0;
-  let pokeMaxSpeedXY = 0;
-  let pokeSawApproach = false;
-  let pokeMissFrames = 0;
+  let candidateQuad = null;
+  let quadLockSamples = 0;
+
+  let smoothCamCursor = null;
+  let latchedTabletPt = null;
 
   let armed = true;
+  let firedThisCycle = false;
+  let fistCandidateSinceMs = 0;
   let lastClickMs = -9999;
-  let lastCancelReason = "none";
 
-  const ENTER_DZ = -0.022;
-  const ENTER_LOOM = 0.09;
-  const EXIT_NEUTRAL_DZ = -0.008;
-  const EXIT_NEUTRAL_LOOM = 0.045;
+  let openStreak = 0;
+  let closedStreak = 0;
+  let missingStreak = 0;
 
-  const APPROACH_VZ_PER_S = -0.07;
-  const RETRACT_VZ_PER_S = 0.06;
-  const APPROACH_VLOOM_PER_S = 0.22;
-  const RETRACT_VLOOM_PER_S = -0.18;
-
-  const MAX_ENTRY_SPEED_PER_S = 0.85;
-  const MAX_SWEEP_SPEED_PER_S = 1.9;
-  const HARD_DRIFT_CANCEL = 0.16;
-  const MIN_POKE_MS = 55;
-  const MAX_POKE_MS = 1050;
-  const CLICK_COOLDOWN_MS = 420;
-  const MAX_MISS_FRAMES = 3;
-
-  const resetEpisode = (reason, rearmFromNeutral, currentRelZ, currentLoom) => {
-    pokeActive = false;
-    pokeAnchor = null;
-    pokeMinZ = 0;
-    pokeMaxLoom = 0;
-    pokeMaxDrift = 0;
-    pokeMaxSpeedXY = 0;
-    pokeSawApproach = false;
-    pokeMissFrames = 0;
-    lastCancelReason = reason;
-    armed = Boolean(rearmFromNeutral);
-
-    if (currentRelZ !== null && Number.isFinite(currentRelZ)) {
-      baseRelZ = baseRelZ === null ? currentRelZ : baseRelZ * 0.5 + currentRelZ * 0.5;
+  const drawQuad = (quad, color, dashed = false) => {
+    if (!ctx || !canvasEl || !quad || quad.length !== 4) return;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    if (dashed) ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.moveTo(quad[0].x * canvasEl.width, quad[0].y * canvasEl.height);
+    for (let i = 1; i < 4; i++) {
+      ctx.lineTo(quad[i].x * canvasEl.width, quad[i].y * canvasEl.height);
     }
-    if (currentLoom !== null && Number.isFinite(currentLoom)) {
-      baseLoom = baseLoom === null ? currentLoom : baseLoom * 0.5 + currentLoom * 0.5;
-    }
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
   };
 
   const loop = (now) => {
@@ -172,158 +188,100 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
         ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
       }
 
+      // Auto-detect blue screen quad while calibrating (before hand occludes it)
+      if (!lockedQuad && autoCalibrateQuad && !lm) {
+        const detected = detectBlueScreenQuad(videoEl);
+        if (detected) {
+          candidateQuad = smoothQuad(candidateQuad, detected, 0.35);
+          quadLockSamples += 1;
+          if (quadLockSamples >= 12) {
+            setLockedScreenQuad(candidateQuad);
+          }
+        }
+      }
+
       if (lm && lm.length >= 21) {
-        const wrist = lm[0];
-        const indexMcp = lm[5];
-        const middleMcp = lm[9];
-        const indexTip = lm[8];
+        missingStreak = 0;
 
-        const handScale = Math.max(dist2D(wrist, middleMcp), 1e-4);
-        const loom = dist2D(indexMcp, indexTip) / handScale;
-        const relZ = clamp(
-          ((indexTip.z ?? 0) - (wrist.z ?? 0)) / Math.max(handScale * 4, 0.25),
-          -1,
-          1
-        );
-        const pointing = isIndexPointing(lm);
+        const rawCursor = getPalmCursor(lm);
+        smoothCamCursor = smoothCamCursor
+          ? {
+              x: smoothCamCursor.x * 0.65 + rawCursor.x * 0.35,
+              y: smoothCamCursor.y * 0.65 + rawCursor.y * 0.35,
+            }
+          : rawCursor;
 
-        hist.push({ t: now, x: indexTip.x, y: indexTip.y, relZ, loom, pointing });
-        if (hist.length > MAX_HIST) hist.shift();
+        const insideScreen = lockedQuad ? isPointInQuad(smoothCamCursor, lockedQuad) : true;
+        const mapped = lockedHomography
+          ? applyHomography(lockedHomography, smoothCamCursor)
+          : smoothCamCursor;
 
-        let speedXY = 0;
-        let vZ = 0;
-        let vLoom = 0;
-        if (hist.length >= 2) {
-          const prev = hist[hist.length - 2];
-          const dt = Math.max((now - prev.t) / 1000, 1e-3);
-          speedXY = dist2D(prev, indexTip) / dt;
-          vZ = (relZ - prev.relZ) / dt;
-          vLoom = (loom - prev.loom) / dt;
-        }
-        if (hist.length >= 4) {
-          const older = hist[hist.length - 4];
-          const dt4 = Math.max((now - older.t) / 1000, 1e-3);
-          const vZ4 = (relZ - older.relZ) / dt4;
-          const vLoom4 = (loom - older.loom) / dt4;
-          if (Math.abs(vZ4) > Math.abs(vZ)) vZ = vZ4;
-          if (Math.abs(vLoom4) > Math.abs(vLoom)) vLoom = vLoom4;
-        }
+        const tabletPt = mapped
+          ? { x: clamp01(mapped.x), y: clamp01(mapped.y) }
+          : { x: clamp01(smoothCamCursor.x), y: clamp01(smoothCamCursor.y) };
 
-        const zJump = hist.length >= 2 ? Math.abs(relZ - hist[hist.length - 2].relZ) : 0;
-        const badFrame = zJump > 0.35;
+        const openPalm = isOpenPalm(lm);
+        const closedFist = isClosedFist(lm);
 
-        if (baseRelZ === null && !badFrame) baseRelZ = relZ;
-        if (baseLoom === null && !badFrame) baseLoom = loom;
+        if (openPalm) {
+          openStreak += 1;
+          closedStreak = 0;
+          fistCandidateSinceMs = 0;
 
-        const dZ = baseRelZ === null ? 0 : relZ - baseRelZ;
-        const dLoom = baseLoom === null ? 0 : (loom - baseLoom) / Math.max(baseLoom, 1e-4);
-
-        const nearNeutral =
-          !badFrame &&
-          dZ > EXIT_NEUTRAL_DZ &&
-          dLoom < EXIT_NEUTRAL_LOOM &&
-          speedXY < MAX_SWEEP_SPEED_PER_S * 0.85;
-
-        const cooldownOk = now - lastClickMs >= CLICK_COOLDOWN_MS;
-
-        if (!pokeActive) {
-          if (!badFrame && speedXY < MAX_SWEEP_SPEED_PER_S * 0.75) {
-            baseRelZ = baseRelZ * 0.9 + relZ * 0.1;
-            baseLoom = baseLoom * 0.9 + loom * 0.1;
-          }
-          if (nearNeutral && cooldownOk && pointing) {
+          if (openStreak >= OPEN_REARM_FRAMES) {
             armed = true;
+            firedThisCycle = false;
+            latchedTabletPt = null;
           }
+        } else if (closedFist) {
+          closedStreak += 1;
+          openStreak = 0;
+          if (fistCandidateSinceMs === 0) fistCandidateSinceMs = now;
+        } else {
+          openStreak = 0;
+          closedStreak = 0;
+          fistCandidateSinceMs = 0;
         }
 
         let clickEvent = false;
-        let gesture = pointing ? "hover" : "idle";
+        let gesture = !insideScreen
+          ? "outside"
+          : openPalm
+            ? "hover"
+            : closedFist
+              ? "fist"
+              : "idle";
 
-        const approaching = vZ < APPROACH_VZ_PER_S || vLoom > APPROACH_VLOOM_PER_S;
-        const retracting = vZ > RETRACT_VZ_PER_S || vLoom < RETRACT_VLOOM_PER_S;
-        const enteringDepth =
-          !badFrame &&
-          Math.abs(dZ) < 0.35 &&
-          speedXY <= MAX_ENTRY_SPEED_PER_S &&
-          (dZ < ENTER_DZ || dLoom > ENTER_LOOM);
-
-        if (!pokeActive) {
-          if (armed && cooldownOk && pointing && enteringDepth) {
-            pokeActive = true;
-            armed = false;
-            pokeStartMs = now;
-            pokePeakMs = now;
-            pokeAnchor = { x: indexTip.x, y: indexTip.y };
-            pokeMinZ = dZ;
-            pokeMaxLoom = dLoom;
-            pokeMaxDrift = 0;
-            pokeMaxSpeedXY = speedXY;
-            pokeSawApproach = approaching || dZ < ENTER_DZ * 1.2 || dLoom > ENTER_LOOM * 1.2;
-            pokeMissFrames = 0;
-            lastCancelReason = "none";
-            gesture = "poke";
-          }
-        } else {
-          const drift = pokeAnchor ? dist2D(pokeAnchor, indexTip) : 0;
-          pokeMaxDrift = Math.max(pokeMaxDrift, drift);
-          pokeMaxSpeedXY = Math.max(pokeMaxSpeedXY, speedXY);
-
-          if (dZ < pokeMinZ) {
-            pokeMinZ = dZ;
-            pokePeakMs = now;
-          }
-          if (dLoom > pokeMaxLoom) {
-            pokeMaxLoom = dLoom;
-            pokePeakMs = now;
-          }
-          if (approaching) pokeSawApproach = true;
-
-          if (!pointing || badFrame) {
-            pokeMissFrames += 1;
-          } else {
-            pokeMissFrames = 0;
-          }
-
-          const duration = now - pokeStartMs;
-
-          if (drift > HARD_DRIFT_CANCEL) {
-            resetEpisode("drift", false, relZ, loom);
-          } else if (duration > MAX_POKE_MS) {
-            resetEpisode("timeout", false, relZ, loom);
-          } else if (pokeMissFrames >= MAX_MISS_FRAMES) {
-            resetEpisode("lost_hand", false, relZ, loom);
-          } else {
-            const returned =
-              nearNeutral || (pokeSawApproach && retracting && now - pokePeakMs >= 30);
-            if (returned) {
-              const peakExcursionOk =
-                pokeMinZ <= ENTER_DZ && (pokeMinZ <= ENTER_DZ * 1.05 || pokeMaxLoom >= ENTER_LOOM);
-              const waveformOk = pokeSawApproach && duration >= MIN_POKE_MS;
-
-              if (peakExcursionOk && waveformOk && cooldownOk) {
-                clickEvent = true;
-                lastClickMs = now;
-                lastCancelReason = "none";
-                gesture = "click";
-              } else {
-                lastCancelReason = !waveformOk ? "no_pattern" : "shallow";
-              }
-              resetEpisode(lastCancelReason, nearNeutral, relZ, loom);
-            } else {
-              gesture = "poke";
-            }
-          }
+        if (
+          insideScreen &&
+          closedFist &&
+          armed &&
+          !firedThisCycle &&
+          now - lastClickMs >= CLICK_COOLDOWN_MS &&
+          now - fistCandidateSinceMs >= FIST_CONFIRM_MS
+        ) {
+          latchedTabletPt = { ...tabletPt };
+          clickEvent = true;
+          firedThisCycle = true;
+          armed = false;
+          lastClickMs = now;
+          gesture = "click";
+        } else if (firedThisCycle && closedFist) {
+          gesture = "latched";
         }
 
-        const dwellMs = pokeActive ? Math.round(now - pokeStartMs) : 0;
+        const out = firedThisCycle && latchedTabletPt ? latchedTabletPt : tabletPt;
 
         if (ctx && canvasEl) {
+          if (lockedQuad) drawQuad(lockedQuad, "#22c55e", false);
+          else if (candidateQuad) drawQuad(candidateQuad, "#38bdf8", true);
+
           ctx.fillStyle =
             gesture === "click"
               ? "#facc15"
-              : pokeActive
+              : firedThisCycle
                 ? "#22c55e"
-                : pointing
+                : openPalm
                   ? "#38bdf8"
                   : "#94a3b8";
           for (const pt of lm) {
@@ -335,47 +293,53 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
 
         onFrame?.({
           detected: true,
-          pointing,
-          pinch: pokeActive,
+          calibrated: Boolean(lockedQuad),
+          insideScreen,
+          armed,
+          pointing: openPalm,
+          pinch: closedFist,
           gesture,
           clickEvent,
-          cancelReason: lastCancelReason,
+          space: lockedHomography ? "tablet" : "camera",
           delegate: activeDelegate,
-          x: indexTip.x,
-          y: indexTip.y,
-          deltaZ: dZ,
-          minDeltaZ: pokeActive ? pokeMinZ : dZ,
-          loomRatio: dLoom,
-          peakLoom: pokeActive ? pokeMaxLoom : dLoom,
-          maxDrift: pokeActive ? pokeMaxDrift : 0,
-          peakSpeed: pokeActive ? pokeMaxSpeedXY : speedXY,
-          dwellMs,
+          x: out.x,
+          y: out.y,
+          camX: smoothCamCursor.x,
+          camY: smoothCamCursor.y,
         });
       } else {
-        hist.length = 0;
-        if (pokeActive) {
-          pokeMissFrames += 1;
-          if (pokeMissFrames >= MAX_MISS_FRAMES) {
-            resetEpisode("lost_hand", false, null, null);
-          }
+        missingStreak += 1;
+        openStreak = 0;
+        closedStreak = 0;
+        fistCandidateSinceMs = 0;
+
+        if (missingStreak >= MISSING_RESET_FRAMES) {
+          armed = true;
+          firedThisCycle = false;
+          latchedTabletPt = null;
+          smoothCamCursor = null;
         }
+
+        if (ctx && canvasEl) {
+          if (lockedQuad) drawQuad(lockedQuad, "#22c55e", false);
+          else if (candidateQuad) drawQuad(candidateQuad, "#38bdf8", true);
+        }
+
         onFrame?.({
           detected: false,
+          calibrated: Boolean(lockedQuad),
+          insideScreen: false,
+          armed,
           pointing: false,
           pinch: false,
           gesture: "none",
           clickEvent: false,
-          cancelReason: lastCancelReason,
+          space: lockedHomography ? "tablet" : "camera",
           delegate: activeDelegate,
           x: null,
           y: null,
-          deltaZ: 0,
-          minDeltaZ: 0,
-          loomRatio: 0,
-          peakLoom: 0,
-          maxDrift: 0,
-          peakSpeed: 0,
-          dwellMs: 0,
+          camX: null,
+          camY: null,
         });
       }
     }
