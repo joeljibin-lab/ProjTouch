@@ -11,7 +11,9 @@
     input, select, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; }
     button { background: #2563eb; border: none; font-weight: 600; cursor: pointer; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: #cbd5e1; }
-    video, canvas { width: 100%; max-height: 320px; background: #020617; border-radius: 8px; display: block; margin-top: 8px; }
+    .stage { position: relative; width: 100%; max-height: 320px; aspect-ratio: 4 / 3; background: #020617; border-radius: 8px; overflow: hidden; margin-top: 8px; }
+    .stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; margin-top: 0; }
+    .stage video { opacity: 0.35; }
     #cursorDot { position: fixed; width: 18px; height: 18px; border-radius: 999px; background: rgba(56, 189, 248, 0.85); border: 2px solid #fff; transform: translate(-50%, -50%); pointer-events: none; display: none; z-index: 9999; }
   </style>
 </head>
@@ -39,7 +41,11 @@
       <button id="camBtn" type="button">Start Rear Camera</button>
       <button id="testClickBtn" type="button">Send Test Click (0.5, 0.5)</button>
     </div>
-    <video id="video" playsinline muted></video>
+    <div id="trackerStatus" class="mono">Tracker: idle</div>
+    <div class="stage">
+      <video id="video" playsinline muted></video>
+      <canvas id="trackerCanvas"></canvas>
+    </div>
   </div>
 
   <div class="card" id="receiverPanel">
@@ -52,7 +58,8 @@
   </div>
 
   <script type="module">
-    import { ProjTouchRTC } from "./rtc.js?v=4";
+    import { ProjTouchRTC } from "./rtc.js?v=5";
+    import { startHandTracking, stopHandTracking } from "./tracker.js?v=5";
 
     const roleEl = document.getElementById("role");
     const codeEl = document.getElementById("code");
@@ -62,7 +69,9 @@
     const diagEl = document.getElementById("diag");
     const camBtn = document.getElementById("camBtn");
     const testClickBtn = document.getElementById("testClickBtn");
+    const trackerStatusEl = document.getElementById("trackerStatus");
     const videoEl = document.getElementById("video");
+    const canvasEl = document.getElementById("trackerCanvas");
     const receiverReadout = document.getElementById("receiverReadout");
     const bridgeTokenEl = document.getElementById("bridgeToken");
     const bridgeUrlEl = document.getElementById("bridgeUrl");
@@ -73,6 +82,9 @@
     let roomCode = "";
     let lastNote = "idle";
     let lastTapAt = 0;
+    let trackingActive = false;
+    let sentPtrCount = 0;
+    let sentClkCount = 0;
 
     const counts = { j: 0, pj: 0, sdp: 0, ice: 0, ptr: 0, clk: 0 };
 
@@ -143,6 +155,9 @@
         ts: Date.now(),
         ...payload,
       };
+
+      sentPtrCount += 1;
+      if (frame.clickEvent) sentClkCount += 1;
 
       // WebSocket-first when DataChannel isn't open so NAT/TURN failures don't block clicks.
       if (ws?.readyState === WebSocket.OPEN) {
@@ -233,15 +248,66 @@
       };
     }
 
-    camBtn.addEventListener("click", async () => {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment" },
-        audio: false,
-      });
-      videoEl.srcObject = stream;
-      await videoEl.play();
-      lastNote = "cam:live";
+    window.addEventListener("error", (e) => {
+      lastNote = `err:${e.message}`;
       renderDiag();
+    });
+
+    window.addEventListener("unhandledrejection", (e) => {
+      lastNote = `rej:${e.reason?.message || e.reason}`;
+      renderDiag();
+    });
+
+    camBtn.addEventListener("click", async () => {
+      try {
+        stopHandTracking();
+        if (videoEl.srcObject) {
+          for (const track of videoEl.srcObject.getTracks()) track.stop();
+          videoEl.srcObject = null;
+        }
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "environment" },
+          audio: false,
+        });
+        videoEl.srcObject = stream;
+        await videoEl.play();
+        trackerStatusEl.textContent = "Tracker: loading MediaPipe...";
+        lastNote = "cam:live";
+        renderDiag();
+
+        trackingActive = true;
+        await startHandTracking(videoEl, canvasEl, (frame) => {
+          if (!trackingActive) return;
+
+          if (!frame.detected || frame.x == null || frame.y == null) {
+            trackerStatusEl.textContent =
+              `Tracker: no hand | txPtr=${sentPtrCount} txClk=${sentClkCount}`;
+            return;
+          }
+
+          const clickEvent = Boolean(frame.clickEvent);
+          trackerStatusEl.textContent =
+            `Tracker: (${frame.x.toFixed(2)}, ${frame.y.toFixed(2)}) ${frame.gesture} dZ=${Number(frame.deltaZ || 0).toFixed(3)} txPtr=${sentPtrCount} txClk=${sentClkCount}`;
+
+          sendPointer({
+            x: frame.x,
+            y: frame.y,
+            clickEvent,
+            gesture: frame.gesture,
+          });
+
+          if (clickEvent) {
+            lastNote = `tx:click(${frame.x.toFixed(2)},${frame.y.toFixed(2)})`;
+            renderDiag();
+          }
+        });
+      } catch (err) {
+        trackingActive = false;
+        trackerStatusEl.textContent = `Tracker: err(${err?.message || err})`;
+        lastNote = "tracker-err";
+        renderDiag();
+      }
     });
 
     testClickBtn.addEventListener("click", () => {
