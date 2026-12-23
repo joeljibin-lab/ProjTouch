@@ -84,21 +84,23 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
   let lastClickMs = -9999;
   let hoverSinceMs = 0;
   let armedForNextClick = true;
+  let lastCancelReason = "none";
 
   const POKE_ENTER_DELTA_Z = -0.055;
   const POKE_EXIT_DELTA_Z = -0.02;
-  const MAX_INSTANT_Z_JUMP = 0.14; // filters palm-occlusion depth flips
-  const MAX_POKE_DRIFT = 0.055; // sliding sideways cancels poke
+  const MAX_INSTANT_Z_JUMP = 0.22; // filters extreme palm-occlusion depth flips
+  const MAX_POKE_DRIFT = 0.085; // allows minor wall-touch slip before cancelling
   const MIN_POKE_MS = 65;
-  const MAX_POKE_MS = 650;
-  const CLICK_COOLDOWN_MS = 350;
-  const REARM_HOVER_MS = 180;
+  const MAX_POKE_MS = 750;
+  const CLICK_COOLDOWN_MS = 220;
+  const REARM_HOVER_MS = 100;
 
-  const resetPoke = (relZ, rearm = false) => {
+  const resetPoke = (relZ, rearm = false, reason = "none") => {
     pokeActive = false;
     clickFiredInPoke = false;
     pokeAnchor = null;
     maxDrift = 0;
+    lastCancelReason = reason;
     if (relZ !== null && Number.isFinite(relZ)) {
       baselineRelZ = relZ;
     }
@@ -150,7 +152,10 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
           }
           if (pointing && !likelyOcclusionFlip) {
             if (hoverSinceMs === 0) hoverSinceMs = now;
-            if (now - hoverSinceMs >= REARM_HOVER_MS && now - lastClickMs >= CLICK_COOLDOWN_MS) {
+            if (
+              now - hoverSinceMs >= REARM_HOVER_MS &&
+              now - lastClickMs >= CLICK_COOLDOWN_MS
+            ) {
               armedForNextClick = true;
             }
           } else {
@@ -175,6 +180,7 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
           pokeStartMs = now;
           pokeAnchor = { x: indexTip.x, y: indexTip.y };
           maxDrift = 0;
+          lastCancelReason = "none";
           gesture = "poke";
         } else if (pokeActive) {
           const drift = pokeAnchor ? dist2D(pokeAnchor, indexTip) : 0;
@@ -185,9 +191,14 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
           const timedOut = duration > MAX_POKE_MS;
           const recovered = deltaZ > POKE_EXIT_DELTA_Z;
 
-          if (likelyOcclusionFlip || slidAway || timedOut) {
-            // Cancel without firing a click so moving parallel never stays stuck green
-            resetPoke(relZ, true);
+          if (likelyOcclusionFlip) {
+            resetPoke(relZ, true, "z_flip");
+            gesture = pointing ? "hover" : "idle";
+          } else if (slidAway) {
+            resetPoke(relZ, true, "drift");
+            gesture = pointing ? "hover" : "idle";
+          } else if (timedOut) {
+            resetPoke(relZ, true, "timeout");
             gesture = pointing ? "hover" : "idle";
           } else if (!pointing || recovered) {
             if (
@@ -198,9 +209,12 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
               clickEvent = true;
               clickFiredInPoke = true;
               lastClickMs = now;
+              lastCancelReason = "none";
               gesture = "click";
+            } else {
+              lastCancelReason = "too_short";
             }
-            resetPoke(relZ, true);
+            resetPoke(relZ, true, lastCancelReason);
           } else {
             gesture = clickFiredInPoke ? "hover" : "poke";
           }
@@ -224,13 +238,18 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
           pinch: showGreen,
           gesture,
           clickEvent,
+          cancelReason: lastCancelReason,
           x: indexTip.x,
           y: indexTip.y,
           deltaZ,
           dwellMs,
         });
       } else {
-        resetPoke(null, true);
+        if (pokeActive) {
+          resetPoke(null, true, "lost_hand");
+        } else {
+          resetPoke(null, true, lastCancelReason);
+        }
         prevRelZ = null;
         onFrame?.({
           detected: false,
@@ -238,6 +257,7 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
           pinch: false,
           gesture: "none",
           clickEvent: false,
+          cancelReason: lastCancelReason,
           x: null,
           y: null,
           deltaZ: 0,
