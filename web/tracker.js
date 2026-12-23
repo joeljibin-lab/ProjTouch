@@ -88,15 +88,12 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
   const detector = await initHandTracker();
   const ctx = canvasEl ? canvasEl.getContext("2d") : null;
 
-  // Neutral anchors (updated ONLY when calm & near neutral)
   let baseRelZ = null;
   let baseLoom = null;
 
-  // Short history buffer for waveform/velocity pattern matching
-  const hist = []; // { t, x, y, relZ, loom, pointing }
-  const MAX_HIST = 14;
+  const hist = [];
+  const MAX_HIST = 12;
 
-  // Poke episode state
   let pokeActive = false;
   let pokeStartMs = 0;
   let pokePeakMs = 0;
@@ -108,30 +105,28 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
   let pokeSawApproach = false;
   let pokeMissFrames = 0;
 
-  // Arming & cooldown
   let armed = true;
   let lastClickMs = -9999;
   let lastCancelReason = "none";
 
-  // Pattern parameters (tuned to reduce both idle phantoms and missed jabs)
-  const ENTER_DZ = -0.024;
-  const ENTER_LOOM = 0.085;
+  const ENTER_DZ = -0.022;
+  const ENTER_LOOM = 0.09;
   const EXIT_NEUTRAL_DZ = -0.008;
-  const EXIT_NEUTRAL_LOOM = 0.035;
+  const EXIT_NEUTRAL_LOOM = 0.045;
 
-  const APPROACH_VZ_PER_S = -0.09; // negative = moving closer in relZ
-  const RETRACT_VZ_PER_S = 0.08; // positive = pulling back
-  const APPROACH_VLOOM_PER_S = 0.28;
-  const RETRACT_VLOOM_PER_S = -0.22;
+  const APPROACH_VZ_PER_S = -0.07;
+  const RETRACT_VZ_PER_S = 0.06;
+  const APPROACH_VLOOM_PER_S = 0.22;
+  const RETRACT_VLOOM_PER_S = -0.18;
 
-  const MAX_SWEEP_SPEED_PER_S = 1.65; // normalized screen units/sec
-  const MAX_POKE_DRIFT = 0.24;
-  const MIN_POKE_MS = 65;
-  const MAX_POKE_MS = 1100;
-  const CLICK_COOLDOWN_MS = 450;
-  const MAX_MISS_FRAMES = 4;
+  const MAX_SWEEP_SPEED_PER_S = 1.9;
+  const MAX_POKE_DRIFT = 0.3;
+  const MIN_POKE_MS = 55;
+  const MAX_POKE_MS = 1050;
+  const CLICK_COOLDOWN_MS = 420;
+  const MAX_MISS_FRAMES = 3;
 
-  const resetEpisode = (reason, rearmFromNeutral) => {
+  const resetEpisode = (reason, rearmFromNeutral, currentRelZ, currentLoom) => {
     pokeActive = false;
     pokeAnchor = null;
     pokeMinZ = 0;
@@ -141,8 +136,14 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
     pokeSawApproach = false;
     pokeMissFrames = 0;
     lastCancelReason = reason;
-    if (!rearmFromNeutral) {
-      armed = false;
+    armed = Boolean(rearmFromNeutral);
+
+    // Re-anchor baselines toward current hand pose after an episode ends so loom/dZ don't freeze
+    if (currentRelZ !== null && Number.isFinite(currentRelZ)) {
+      baseRelZ = baseRelZ === null ? currentRelZ : baseRelZ * 0.5 + currentRelZ * 0.5;
+    }
+    if (currentLoom !== null && Number.isFinite(currentLoom)) {
+      baseLoom = baseLoom === null ? currentLoom : baseLoom * 0.5 + currentLoom * 0.5;
     }
   };
 
@@ -189,7 +190,6 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
         hist.push({ t: now, x: indexTip.x, y: indexTip.y, relZ, loom, pointing });
         if (hist.length > MAX_HIST) hist.shift();
 
-        // Compute short-window velocities (per second)
         let speedXY = 0;
         let vZ = 0;
         let vLoom = 0;
@@ -209,9 +209,8 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
           if (Math.abs(vLoom4) > Math.abs(vLoom)) vLoom = vLoom4;
         }
 
-        // Reject obvious 1-frame depth flips
         const zJump = hist.length >= 2 ? Math.abs(relZ - hist[hist.length - 2].relZ) : 0;
-        const badFrame = zJump > 0.32;
+        const badFrame = zJump > 0.35;
 
         if (baseRelZ === null && !badFrame) baseRelZ = relZ;
         if (baseLoom === null && !badFrame) baseLoom = loom;
@@ -223,17 +222,15 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
           !badFrame &&
           dZ > EXIT_NEUTRAL_DZ &&
           dLoom < EXIT_NEUTRAL_LOOM &&
-          speedXY < MAX_SWEEP_SPEED_PER_S * 0.7;
+          speedXY < MAX_SWEEP_SPEED_PER_S * 0.85;
 
         const cooldownOk = now - lastClickMs >= CLICK_COOLDOWN_MS;
 
         if (!pokeActive) {
-          // Safe baseline adaptation ONLY when calm and near neutral (no self-feeding boost)
-          if (!badFrame && pointing && nearNeutral && Math.abs(dZ) < 0.025 && Math.abs(dLoom) < 0.06) {
-            baseRelZ = baseRelZ * 0.94 + relZ * 0.06;
-            baseLoom = baseLoom * 0.94 + loom * 0.06;
+          if (!badFrame && speedXY < MAX_SWEEP_SPEED_PER_S * 0.75) {
+            baseRelZ = baseRelZ * 0.9 + relZ * 0.1;
+            baseLoom = baseLoom * 0.9 + loom * 0.1;
           }
-
           if (nearNeutral && cooldownOk && pointing) {
             armed = true;
           }
@@ -247,7 +244,7 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
         const enteringDepth = !badFrame && (dZ < ENTER_DZ || dLoom > ENTER_LOOM);
 
         if (!pokeActive) {
-          if (armed && cooldownOk && pointing && enteringDepth && speedXY < MAX_SWEEP_SPEED_PER_S * 1.25) {
+          if (armed && cooldownOk && pointing && enteringDepth) {
             pokeActive = true;
             armed = false;
             pokeStartMs = now;
@@ -257,7 +254,7 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
             pokeMaxLoom = dLoom;
             pokeMaxDrift = 0;
             pokeMaxSpeedXY = speedXY;
-            pokeSawApproach = approaching || dZ < ENTER_DZ * 1.25 || dLoom > ENTER_LOOM * 1.25;
+            pokeSawApproach = approaching || dZ < ENTER_DZ * 1.2 || dLoom > ENTER_LOOM * 1.2;
             pokeMissFrames = 0;
             lastCancelReason = "none";
             gesture = "poke";
@@ -288,16 +285,17 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
             pokeMaxDrift > MAX_POKE_DRIFT && pokeMaxSpeedXY > MAX_SWEEP_SPEED_PER_S;
 
           if (isSweepCancel) {
-            resetEpisode("sweep", false);
+            resetEpisode("sweep", false, relZ, loom);
           } else if (duration > MAX_POKE_MS) {
-            resetEpisode("timeout", false);
+            resetEpisode("timeout", false, relZ, loom);
           } else if (pokeMissFrames >= MAX_MISS_FRAMES) {
-            resetEpisode("lost_hand", false);
+            resetEpisode("lost_hand", false, relZ, loom);
           } else {
-            // Pattern completion: approached/entered, then pulled back OR returned toward neutral
-            const returned = nearNeutral || (pokeSawApproach && retracting && now - pokePeakMs >= 35);
+            const returned =
+              nearNeutral || (pokeSawApproach && retracting && now - pokePeakMs >= 30);
             if (returned) {
-              const peakExcursionOk = pokeMinZ <= ENTER_DZ * 1.05 || pokeMaxLoom >= ENTER_LOOM * 1.05;
+              const peakExcursionOk =
+                pokeMinZ <= ENTER_DZ || pokeMaxLoom >= ENTER_LOOM;
               const waveformOk = pokeSawApproach && duration >= MIN_POKE_MS;
 
               if (peakExcursionOk && waveformOk && cooldownOk) {
@@ -308,7 +306,7 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
               } else {
                 lastCancelReason = !waveformOk ? "no_pattern" : "shallow";
               }
-              resetEpisode(lastCancelReason, nearNeutral);
+              resetEpisode(lastCancelReason, nearNeutral, relZ, loom);
             } else {
               gesture = "poke";
             }
@@ -319,7 +317,13 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
 
         if (ctx && canvasEl) {
           ctx.fillStyle =
-            gesture === "click" ? "#facc15" : pokeActive ? "#22c55e" : pointing ? "#38bdf8" : "#94a3b8";
+            gesture === "click"
+              ? "#facc15"
+              : pokeActive
+                ? "#22c55e"
+                : pointing
+                  ? "#38bdf8"
+                  : "#94a3b8";
           for (const pt of lm) {
             ctx.beginPath();
             ctx.arc(pt.x * canvasEl.width, pt.y * canvasEl.height, 4, 0, Math.PI * 2);
@@ -338,11 +342,11 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
           x: indexTip.x,
           y: indexTip.y,
           deltaZ: dZ,
-          minDeltaZ: pokeMinZ,
+          minDeltaZ: pokeActive ? pokeMinZ : dZ,
           loomRatio: dLoom,
-          peakLoom: pokeMaxLoom,
-          maxDrift: pokeMaxDrift,
-          peakSpeed: pokeMaxSpeedXY,
+          peakLoom: pokeActive ? pokeMaxLoom : dLoom,
+          maxDrift: pokeActive ? pokeMaxDrift : 0,
+          peakSpeed: pokeActive ? pokeMaxSpeedXY : speedXY,
           dwellMs,
         });
       } else {
@@ -350,7 +354,7 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
         if (pokeActive) {
           pokeMissFrames += 1;
           if (pokeMissFrames >= MAX_MISS_FRAMES) {
-            resetEpisode("lost_hand", false);
+            resetEpisode("lost_hand", false, null, null);
           }
         }
         onFrame?.({
