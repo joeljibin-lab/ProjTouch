@@ -191,19 +191,14 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
           const timedOut = duration > MAX_POKE_MS;
           const recovered = deltaZ > POKE_EXIT_DELTA_Z;
 
-          if (likelyOcclusionFlip) {
-            resetPoke(relZ, true, "z_flip");
-            gesture = pointing ? "hover" : "idle";
-          } else if (slidAway) {
+          if (slidAway) {
             resetPoke(relZ, true, "drift");
             gesture = pointing ? "hover" : "idle";
-          } else if (timedOut) {
-            resetPoke(relZ, true, "timeout");
-            gesture = pointing ? "hover" : "idle";
-          } else if (!pointing || recovered) {
+          } else if (!pointing || recovered || likelyOcclusionFlip || timedOut) {
+            const validDwell = duration >= MIN_POKE_MS && duration <= MAX_POKE_MS + 150;
             if (
               !clickFiredInPoke &&
-              duration >= MIN_POKE_MS &&
+              validDwell &&
               now - lastClickMs >= CLICK_COOLDOWN_MS
             ) {
               clickEvent = true;
@@ -212,7 +207,7 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
               lastCancelReason = "none";
               gesture = "click";
             } else {
-              lastCancelReason = "too_short";
+              lastCancelReason = timedOut ? "timeout" : "too_short";
             }
             resetPoke(relZ, true, lastCancelReason);
           } else {
