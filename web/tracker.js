@@ -119,8 +119,9 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
   const APPROACH_VLOOM_PER_S = 0.22;
   const RETRACT_VLOOM_PER_S = -0.18;
 
+  const MAX_ENTRY_SPEED_PER_S = 0.85;
   const MAX_SWEEP_SPEED_PER_S = 1.9;
-  const MAX_POKE_DRIFT = 0.3;
+  const HARD_DRIFT_CANCEL = 0.16;
   const MIN_POKE_MS = 55;
   const MAX_POKE_MS = 1050;
   const CLICK_COOLDOWN_MS = 420;
@@ -138,7 +139,6 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
     lastCancelReason = reason;
     armed = Boolean(rearmFromNeutral);
 
-    // Re-anchor baselines toward current hand pose after an episode ends so loom/dZ don't freeze
     if (currentRelZ !== null && Number.isFinite(currentRelZ)) {
       baseRelZ = baseRelZ === null ? currentRelZ : baseRelZ * 0.5 + currentRelZ * 0.5;
     }
@@ -241,7 +241,11 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
 
         const approaching = vZ < APPROACH_VZ_PER_S || vLoom > APPROACH_VLOOM_PER_S;
         const retracting = vZ > RETRACT_VZ_PER_S || vLoom < RETRACT_VLOOM_PER_S;
-        const enteringDepth = !badFrame && (dZ < ENTER_DZ || dLoom > ENTER_LOOM);
+        const enteringDepth =
+          !badFrame &&
+          Math.abs(dZ) < 0.35 &&
+          speedXY <= MAX_ENTRY_SPEED_PER_S &&
+          (dZ < ENTER_DZ || dLoom > ENTER_LOOM);
 
         if (!pokeActive) {
           if (armed && cooldownOk && pointing && enteringDepth) {
@@ -281,11 +285,9 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
           }
 
           const duration = now - pokeStartMs;
-          const isSweepCancel =
-            pokeMaxDrift > MAX_POKE_DRIFT && pokeMaxSpeedXY > MAX_SWEEP_SPEED_PER_S;
 
-          if (isSweepCancel) {
-            resetEpisode("sweep", false, relZ, loom);
+          if (drift > HARD_DRIFT_CANCEL) {
+            resetEpisode("drift", false, relZ, loom);
           } else if (duration > MAX_POKE_MS) {
             resetEpisode("timeout", false, relZ, loom);
           } else if (pokeMissFrames >= MAX_MISS_FRAMES) {
@@ -295,7 +297,7 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
               nearNeutral || (pokeSawApproach && retracting && now - pokePeakMs >= 30);
             if (returned) {
               const peakExcursionOk =
-                pokeMinZ <= ENTER_DZ || pokeMaxLoom >= ENTER_LOOM;
+                pokeMinZ <= ENTER_DZ && (pokeMinZ <= ENTER_DZ * 1.05 || pokeMaxLoom >= ENTER_LOOM);
               const waveformOk = pokeSawApproach && duration >= MIN_POKE_MS;
 
               if (peakExcursionOk && waveformOk && cooldownOk) {
