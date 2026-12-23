@@ -131,7 +131,7 @@
   <script type="module">
     import { sortCorners, computeHomography, applyHomography } from "./math.js";
     import { startHandTracking, stopHandTracking } from "./tracker.js";
-    import { ProjTouchRTC } from "./rtc.js";
+    import { ProjTouchRTC } from "./rtc.js?v=2";
 
     const roleEl = document.getElementById("role");
     const senderPanel = document.getElementById("senderPanel");
@@ -194,7 +194,8 @@
 
     function sendPointerWithFallback(payload) {
       const sentOverRtc = rtc?.sendPointer(payload);
-      if (!sentOverRtc && signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
+      const shouldMirrorWs = !sentOverRtc || payload.clickEvent;
+      if (shouldMirrorWs && signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
         signalingSocket.send(
           JSON.stringify({ code: roomCode, role: roleEl.value, ...payload })
         );
@@ -301,7 +302,12 @@
         }
         pushDiag(`rx ${msg.type ?? "msg"}`);
 
-        if (msg.type === "joined" && msg.peerCount >= 2 && roleEl.value === "sender") {
+        if (
+          (msg.type === "peer-ready" ||
+            msg.type === "peer-joined" ||
+            (msg.type === "joined" && msg.peerCount >= 2)) &&
+          roleEl.value === "sender"
+        ) {
           await rtc.startOffer();
           return;
         }

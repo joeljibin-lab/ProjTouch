@@ -48,7 +48,7 @@ export class ProjTouchRTC {
       this.bindChannel(ch);
     } else {
       pc.ondatachannel = (ev) => {
-        this.onLog(`rx datachannel:${ev.channel.label}`);
+        this.onLog(`rx dc:${ev.channel.label}`);
         this.bindChannel(ev.channel);
       };
     }
@@ -79,13 +79,18 @@ export class ProjTouchRTC {
   }
 
   async startOffer() {
+    if (this.makingOffer) return;
     const pc = this.ensurePeerConnection();
+    if (pc.signalingState !== "stable") return;
+
     this.makingOffer = true;
     try {
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       this.onLog("tx offer");
       this.sendSignal?.({ type: "sdp", sdp: pc.localDescription });
+    } catch (err) {
+      this.onLog(`offer err:${err.message}`);
     } finally {
       this.makingOffer = false;
     }
@@ -94,12 +99,16 @@ export class ProjTouchRTC {
   async handleSignal(msg) {
     if (!msg || typeof msg !== "object") return;
     this.onLog(`rx sig:${msg.type ?? "unknown"}`);
-    const pc = this.ensurePeerConnection();
 
-    if (msg.type === "peer-joined" && this.role === "sender") {
+    if (
+      (msg.type === "peer-joined" || msg.type === "peer-ready") &&
+      this.role === "sender"
+    ) {
       await this.startOffer();
       return;
     }
+
+    const pc = this.ensurePeerConnection();
 
     if (msg.type === "sdp" && msg.sdp) {
       const desc = msg.sdp;
@@ -112,22 +121,30 @@ export class ProjTouchRTC {
         await pc.setLocalDescription({ type: "rollback" });
       }
 
-      await pc.setRemoteDescription(desc);
-      if (desc.type === "offer") {
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        this.onLog("tx answer");
-        this.sendSignal?.({ type: "sdp", sdp: pc.localDescription });
+      try {
+        await pc.setRemoteDescription(desc);
+        if (desc.type === "offer") {
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          this.onLog("tx answer");
+          this.sendSignal?.({ type: "sdp", sdp: pc.localDescription });
+        }
+        await this.flushIce();
+      } catch (err) {
+        this.onLog(`sdp err:${err.message}`);
       }
-      await this.flushIce();
       return;
     }
 
     if (msg.type === "ice" && msg.candidate) {
-      if (pc.remoteDescription) {
-        await pc.addIceCandidate(msg.candidate);
-      } else {
-        this.pendingIce.push(msg.candidate);
+      try {
+        if (pc.remoteDescription) {
+          await pc.addIceCandidate(msg.candidate);
+        } else {
+          this.pendingIce.push(msg.candidate);
+        }
+      } catch (err) {
+        this.onLog(`ice err:${err.message}`);
       }
     }
   }
@@ -154,5 +171,6 @@ export class ProjTouchRTC {
     this.channel = null;
     this.pc = null;
     this.pendingIce = [];
+    this.makingOffer = false;
   }
 }
