@@ -90,6 +90,7 @@
     </div>
     <video id="video" playsinline autoplay muted></video>
     <canvas id="previewCanvas" class="preview"></canvas>
+    <p id="trackerReadout" class="muted">Tracker: idle</p>
   </div>
 
   <div class="card" id="tabletPanel">
@@ -113,8 +114,10 @@
 
   <script type="module">
     import { sortCorners, computeHomography, applyHomography } from "./math.js";
+    import { startHandTracking, stopHandTracking } from "./tracker.js";
 
     const statusEl = document.getElementById("status");
+    const trackerReadoutEl = document.getElementById("trackerReadout");
     const calOverlay = document.getElementById("calOverlay");
     const video = document.getElementById("video");
     const previewCanvas = document.getElementById("previewCanvas");
@@ -137,13 +140,54 @@
       };
     });
 
+    async function launchTracker() {
+      trackerReadoutEl.textContent = "Tracker: loading HandLandmarker...";
+      try {
+        await startHandTracking(video, previewCanvas, (frame) => {
+          if (!frame.detected) {
+            trackerReadoutEl.textContent = "Tracker: no hand detected";
+            return;
+          }
+
+          let outX = frame.x;
+          let outY = frame.y;
+          let space = "norm";
+
+          if (homography && video.videoWidth && video.videoHeight) {
+            const mapped = applyHomography(
+              homography,
+              frame.x * video.videoWidth,
+              frame.y * video.videoHeight
+            );
+            outX = mapped.x;
+            outY = mapped.y;
+            space = "cal";
+          }
+
+          trackerReadoutEl.textContent =
+            `Tracker (${space}): x=${outX.toFixed(3)} y=${outY.toFixed(3)} | ` +
+            `pinch=${frame.pinch} | dwell=${frame.dwellMs}ms`;
+        });
+      } catch (err) {
+        trackerReadoutEl.textContent = `Tracker error: ${err.message}`;
+        console.error(err);
+      }
+    }
+
     document.getElementById("startCamBtn").addEventListener("click", async () => {
+      stopHandTracking();
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: "environment" } },
         audio: false,
       });
       video.srcObject = stream;
       statusEl.textContent = "Status: Rear camera active";
+
+      if (video.readyState >= 2) {
+        await launchTracker();
+      } else {
+        video.addEventListener("loadeddata", launchTracker, { once: true });
+      }
     });
 
     document.getElementById("calGateBtn").addEventListener("click", () => {
@@ -178,6 +222,8 @@
       const testPt = applyHomography(homography, img.width * 0.5, img.height * 0.5);
       statusEl.textContent = `Status: Homography ready (center=${testPt.x.toFixed(2)}, ${testPt.y.toFixed(2)})`;
     });
+
+    window.addEventListener("beforeunload", () => stopHandTracking());
   </script>
 </body>
 </html>
