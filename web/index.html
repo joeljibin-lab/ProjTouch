@@ -2,465 +2,257 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>ProjTouch</title>
   <style>
-    :root {
-      --bg: #111318;
-      --panel: #1b1f27;
-      --text: #f3f5f8;
-      --muted: #9aa3b2;
-      --accent: #3b82f6;
-      --danger: #ef4444;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: system-ui, -apple-system, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      padding: 16px;
-    }
-    .card {
-      max-width: 720px;
-      margin: 0 auto 16px;
-      background: var(--panel);
-      border-radius: 12px;
-      padding: 16px;
-    }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    input, button, select {
-      font: inherit;
-      padding: 10px 12px;
-      border-radius: 8px;
-      border: 1px solid #323946;
-      background: #111318;
-      color: var(--text);
-    }
-    button { background: var(--accent); border: none; font-weight: 600; cursor: pointer; }
-    button.secondary { background: #2c3340; }
-    #calOverlay {
-      display: none;
-      position: fixed;
-      inset: 0;
-      background: #ff0000;
-      z-index: 999;
-    }
-    .bracket {
-      position: fixed;
-      width: 64px;
-      height: 64px;
-      border: 8px solid #ffffff;
-    }
-    .tl { top: 24px; left: 24px; border-right: 0; border-bottom: 0; }
-    .tr { top: 24px; right: 24px; border-left: 0; border-bottom: 0; }
-    .br { bottom: 24px; right: 24px; border-left: 0; border-top: 0; }
-    .bl { bottom: 24px; left: 24px; border-right: 0; border-top: 0; }
-    video, canvas.preview {
-      width: 100%;
-      max-height: 360px;
-      border-radius: 8px;
-      background: #000;
-      margin-top: 12px;
-    }
-    .muted { color: var(--muted); font-size: 0.9rem; }
-    #remoteCursor {
-      display: none;
-      position: fixed;
-      width: 24px;
-      height: 24px;
-      border-radius: 50%;
-      border: 3px solid #38bdf8;
-      transform: translate(-50%, -50%);
-      pointer-events: none;
-      z-index: 1001;
-      transition: border-color 80ms linear;
-    }
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 16px; }
+    .card { max-width: 780px; margin: 0 auto 16px; background: #1e293b; border-radius: 12px; padding: 16px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    input, select, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; }
+    button { background: #2563eb; border: none; font-weight: 600; cursor: pointer; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: #cbd5e1; }
+    video, canvas { width: 100%; max-height: 320px; background: #020617; border-radius: 8px; display: block; margin-top: 8px; }
+    #cursorDot { position: fixed; width: 18px; height: 18px; border-radius: 999px; background: rgba(56, 189, 248, 0.85); border: 2px solid #fff; transform: translate(-50%, -50%); pointer-events: none; display: none; z-index: 9999; }
   </style>
 </head>
 <body>
+  <div id="cursorDot"></div>
+
   <div class="card">
     <h1>ProjTouch</h1>
-    <p class="muted">Enter a 6-character pairing code, choose your role, and connect.</p>
     <div class="row">
       <select id="role">
-        <option value="sender">Phone (Camera Sender)</option>
         <option value="tablet">Tablet (Display + Receiver)</option>
+        <option value="sender">Phone (Camera Sender)</option>
       </select>
-      <input id="code" maxlength="6" placeholder="PAIR CODE" style="text-transform:uppercase;width:130px" />
-      <input id="signalUrl" value="wss://projtouch.onrender.com" style="flex:1;min-width:220px" />
-      <button id="connectBtn">Connect</button>
+      <input id="code" value="HH1234" maxlength="6" />
+      <input id="signalUrl" value="wss://projtouch.onrender.com" style="flex:1;min-width:220px;" />
+      <button id="connectBtn" type="button">Connect</button>
     </div>
-    <p id="status" class="muted">Status: Disconnected</p>
-    <p id="diagLog" class="muted" style="font-family:monospace;font-size:0.8rem;word-break:break-all">Diag: none</p>
+    <div id="status">Status: disconnected</div>
+    <div id="diag" class="mono">Diag: j=0 pj=0 sdp=0 ice=0 ptr=0 clk=0 | idle</div>
   </div>
 
   <div class="card" id="senderPanel">
     <h2>Sender Camera &amp; Calibration</h2>
     <div class="row">
-      <button id="startCamBtn" class="secondary">Start Rear Camera</button>
-      <button id="autoCalBtn">Auto-Calibrate Quad</button>
+      <button id="camBtn" type="button">Start Rear Camera</button>
+      <button id="testClickBtn" type="button">Send Test Click (0.5, 0.5)</button>
     </div>
-    <video id="video" playsinline autoplay muted></video>
-    <canvas id="previewCanvas" class="preview"></canvas>
-    <p id="trackerReadout" class="muted">Tracker: idle</p>
+    <video id="video" playsinline muted></video>
   </div>
 
-  <div class="card" id="tabletPanel">
+  <div class="card" id="receiverPanel">
     <h2>Tablet Calibration &amp; Bridge</h2>
     <div class="row">
-      <button id="calGateBtn">Show Red Calibration Frame</button>
       <input id="bridgeToken" placeholder="Local companion token" />
+      <input id="bridgeUrl" value="http://127.0.0.1:8765/tap" style="flex:1;min-width:220px;" />
     </div>
-    <p id="tabletReadout" class="muted">Receiver: waiting for pointer stream</p>
-    <p class="muted">Security: Only pair with your own phone; local bridge binds to 127.0.0.1.</p>
+    <div id="receiverReadout" class="mono">Receiver: waiting for pointer stream</div>
   </div>
-
-  <div id="calOverlay">
-    <div class="bracket tl"></div>
-    <div class="bracket tr"></div>
-    <div class="bracket br"></div>
-    <div class="bracket bl"></div>
-    <button id="exitCalBtn" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#000">
-      Exit Calibration
-    </button>
-  </div>
-
-  <div id="remoteCursor"></div>
 
   <script type="module">
-    import { sortCorners, computeHomography, applyHomography } from "./math.js";
-    import { startHandTracking, stopHandTracking } from "./tracker.js";
-    import { ProjTouchRTC } from "./rtc.js?v=2";
+    import { ProjTouchRTC } from "./rtc.js?v=4";
 
     const roleEl = document.getElementById("role");
-    const senderPanel = document.getElementById("senderPanel");
-    const tabletPanel = document.getElementById("tabletPanel");
+    const codeEl = document.getElementById("code");
+    const signalUrlEl = document.getElementById("signalUrl");
+    const connectBtn = document.getElementById("connectBtn");
     const statusEl = document.getElementById("status");
-    const diagEl = document.getElementById("diagLog");
-    const trackerReadoutEl = document.getElementById("trackerReadout");
-    const tabletReadoutEl = document.getElementById("tabletReadout");
-    const calOverlay = document.getElementById("calOverlay");
-    const remoteCursor = document.getElementById("remoteCursor");
-    const video = document.getElementById("video");
-    const previewCanvas = document.getElementById("previewCanvas");
-    const ctx = previewCanvas.getContext("2d", { willReadFrequently: true });
+    const diagEl = document.getElementById("diag");
+    const camBtn = document.getElementById("camBtn");
+    const testClickBtn = document.getElementById("testClickBtn");
+    const videoEl = document.getElementById("video");
+    const receiverReadout = document.getElementById("receiverReadout");
+    const bridgeTokenEl = document.getElementById("bridgeToken");
+    const bridgeUrlEl = document.getElementById("bridgeUrl");
+    const cursorDot = document.getElementById("cursorDot");
 
-    let homography = null;
-    let signalingSocket = null;
+    let ws = null;
     let rtc = null;
     let roomCode = "";
-    let lastSentMs = 0;
-    let tabletClicks = 0;
-    let clickFlashTimer = null;
+    let lastNote = "idle";
+    let lastTapAt = 0;
 
-    let rtcState = "rtc:new";
-    let camState = "";
-    let sigCounts = { join: 0, peerJoined: 0, sdp: 0, ice: 0, pointer: 0 };
+    const counts = { j: 0, pj: 0, sdp: 0, ice: 0, ptr: 0, clk: 0 };
 
-    function pushDiag(entry) {
+    function renderDiag() {
       diagEl.textContent =
-        `Diag: j=${sigCounts.join} pj=${sigCounts.peerJoined} sdp=${sigCounts.sdp} ` +
-        `ice=${sigCounts.ice} ptr=${sigCounts.pointer} | ${entry}`;
+        `Diag: j=${counts.j} pj=${counts.pj} sdp=${counts.sdp} ice=${counts.ice} ptr=${counts.ptr} clk=${counts.clk} | ${lastNote}`;
     }
 
-    function renderStatus() {
-      const base = roomCode ? `Room ${roomCode}` : "Disconnected";
-      const parts = [base, rtcState];
-      if (camState) parts.push(camState);
-      statusEl.textContent = `Status: ${parts.join(" | ")}`;
+    function setStatus(text) {
+      statusEl.textContent = `Status: ${text}`;
     }
 
     function syncRolePanels() {
       const isSender = roleEl.value === "sender";
-      senderPanel.style.display = isSender ? "block" : "none";
-      tabletPanel.style.display = isSender ? "none" : "block";
-      if (!isSender) {
-        stopHandTracking();
-      } else {
-        remoteCursor.style.display = "none";
-      }
-    }
-    roleEl.addEventListener("change", syncRolePanels);
-    syncRolePanels();
-
-    function sendSignal(payload) {
-      if (signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
-        signalingSocket.send(
-          JSON.stringify({ code: roomCode, role: roleEl.value, ...payload })
-        );
-      }
+      document.getElementById("senderPanel").style.display = isSender ? "block" : "none";
+      document.getElementById("receiverPanel").style.display = isSender ? "none" : "block";
     }
 
-    function sendPointerWithFallback(payload) {
-      const dcOpen = rtc?.channel?.readyState === "open";
-      const sentOverRtc = dcOpen ? rtc.sendPointer(payload) : false;
-      if (!sentOverRtc && signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
-        signalingSocket.send(
-          JSON.stringify({ code: roomCode, role: roleEl.value, ...payload })
-        );
-      }
-    }
+    async function forwardTapToBridge(x, y) {
+      const now = Date.now();
+      if (now - lastTapAt < 350) return; // debounce duplicate frames
+      lastTapAt = now;
 
-    async function forwardTapToLocalBridge(x, y) {
-      const token = document.getElementById("bridgeToken").value.trim();
+      const url = bridgeUrlEl.value.trim();
+      if (!url) return;
       try {
-        await fetch("http://127.0.0.1:8765/tap", {
+        await fetch(url, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ x, y, token }),
+          headers: {
+            "Content-Type": "application/json",
+            "X-ProjTouch-Token": bridgeTokenEl.value.trim(),
+          },
+          body: JSON.stringify({ x, y, code: roomCode }),
         });
       } catch {
-        // Companion bridge not running yet during browser smoke test
+        lastNote = "bridge-unreachable";
+        renderDiag();
       }
     }
 
-    function handleTabletPointer(msg) {
-      if (msg.type !== "pointer" || roleEl.value !== "tablet") return;
+    function handlePointerFrame(msg) {
+      if (roleEl.value !== "tablet") return;
+      counts.ptr += 1;
+      if (msg.clickEvent) counts.clk += 1;
 
-      if (typeof msg.x !== "number" || typeof msg.y !== "number") {
-        remoteCursor.style.display = "none";
-        return;
+      const x = typeof msg.x === "number" ? msg.x : null;
+      const y = typeof msg.y === "number" ? msg.y : null;
+
+      if (x !== null && y !== null) {
+        cursorDot.style.display = "block";
+        cursorDot.style.left = `${x * window.innerWidth}px`;
+        cursorDot.style.top = `${y * window.innerHeight}px`;
+        receiverReadout.textContent =
+          `Receiver: (${x.toFixed(3)}, ${y.toFixed(3)}) click=${Boolean(msg.clickEvent)}`;
+        if (msg.clickEvent) {
+          forwardTapToBridge(x, y);
+        }
       }
-
-      let nx = msg.x;
-      let ny = msg.y;
-      if (msg.space === "cal" && video.videoWidth && video.videoHeight) {
-        nx = msg.x / video.videoWidth;
-        ny = msg.y / video.videoHeight;
-      }
-
-      const clampedX = Math.max(0, Math.min(1, nx));
-      const clampedY = Math.max(0, Math.min(1, ny));
-
-      remoteCursor.style.display = "block";
-      remoteCursor.style.left = `${clampedX * window.innerWidth}px`;
-      remoteCursor.style.top = `${clampedY * window.innerHeight}px`;
-
-      if (msg.clickEvent) {
-        tabletClicks += 1;
-        remoteCursor.style.borderColor = "#22c55e";
-        clearTimeout(clickFlashTimer);
-        clickFlashTimer = setTimeout(() => {
-          remoteCursor.style.borderColor = "#38bdf8";
-        }, 350);
-        forwardTapToLocalBridge(clampedX, clampedY);
-      }
-
-      tabletReadoutEl.textContent =
-        `Receiver: (${clampedX.toFixed(3)}, ${clampedY.toFixed(3)}) | ` +
-        `gesture=${msg.gesture ?? "none"} | clicks=${tabletClicks}`;
+      renderDiag();
     }
 
-    document.getElementById("connectBtn").addEventListener("click", () => {
-      const code = document.getElementById("code").value.trim().toUpperCase();
-      const url = document.getElementById("signalUrl").value.trim();
-      if (!code) return alert("Enter a pairing code first.");
-
-      roomCode = code;
-      rtcState = "rtc:new";
-      sigCounts = { join: 0, peerJoined: 0, sdp: 0, ice: 0, pointer: 0 };
-      renderStatus();
-
-      rtc?.close();
-      rtc = new ProjTouchRTC({
+    function sendPointer(payload) {
+      if (!roomCode) return;
+      const frame = {
+        type: "pointer",
+        code: roomCode,
         role: roleEl.value,
-        onMessage: handleTabletPointer,
-        onStateChange: (state) => {
-          rtcState = state;
-          renderStatus();
-        },
-        onLog: (entry) => pushDiag(entry),
-      });
-      rtc.attachSignaling(sendSignal);
-
-      signalingSocket?.close();
-      signalingSocket = new WebSocket(url);
-
-      signalingSocket.onopen = () => {
-        signalingSocket.send(JSON.stringify({ type: "join", code, role: roleEl.value }));
-        pushDiag("tx join");
-        statusEl.textContent = `Status: Room ${code} | ${rtcState} (waiting for peer)`;
+        ts: Date.now(),
+        ...payload,
       };
 
-      signalingSocket.onmessage = async (ev) => {
+      // WebSocket-first when DataChannel isn't open so NAT/TURN failures don't block clicks.
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(frame));
+        return;
+      }
+      rtc?.sendPointer(frame);
+    }
+
+    function connect() {
+      roomCode = codeEl.value.trim().toUpperCase();
+      if (!roomCode) return;
+
+      ws?.close();
+      rtc?.close();
+
+      Object.keys(counts).forEach((k) => (counts[k] = 0));
+      const role = roleEl.value;
+
+      rtc = new ProjTouchRTC({
+        role,
+        onMessage: handlePointerFrame,
+        onStateChange: (state) => setStatus(`Room ${roomCode} | ${state}`),
+        onLog: (note) => {
+          lastNote = note;
+          renderDiag();
+        },
+      });
+
+      ws = new WebSocket(signalUrlEl.value.trim());
+      rtc.attachSignaling((signalMsg) => {
+        if (signalMsg.type === "sdp") counts.sdp += 1;
+        if (signalMsg.type === "ice") counts.ice += 1;
+        if (ws?.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ code: roomCode, role, ...signalMsg }));
+        }
+        renderDiag();
+      });
+
+      ws.onopen = () => {
+        setStatus(`Room ${roomCode} | ws:open`);
+        ws.send(JSON.stringify({ type: "join", code: roomCode, role }));
+      };
+
+      ws.onmessage = async (ev) => {
         let msg;
         try {
           msg = JSON.parse(ev.data);
         } catch {
           return;
         }
-        if (msg.type === "error") {
-          const detail = msg.message || msg.reason || msg.code || "server error";
-          pushDiag(`sig:error (${detail})`);
+
+        if (msg.type === "joined") {
+          counts.j += 1;
+          lastNote = `rx:joined(${msg.peerCount ?? 1})`;
+          renderDiag();
           return;
         }
-        if (msg.type === "joined") sigCounts.join += 1;
-        if (msg.type === "peer-joined" || msg.type === "peer-ready") {
-          sigCounts.peerJoined += 1;
+
+        if (msg.type === "peer-ready" || msg.type === "peer-joined") {
+          counts.pj += 1;
+          lastNote = `rx:${msg.type}`;
+          renderDiag();
+          if (role === "sender") await rtc.startOffer();
+          return;
         }
-        if (msg.type === "sdp") sigCounts.sdp += 1;
-        if (msg.type === "ice") sigCounts.ice += 1;
+
         if (msg.type === "pointer") {
-          sigCounts.pointer += 1;
-          pushDiag("rx ws pointer");
-          handleTabletPointer(msg);
+          handlePointerFrame(msg);
           return;
-        }
-        pushDiag(`rx ${msg.type ?? "msg"}`);
-        if (msg.type === "joined" && roleEl.value === "sender") {
-          // Small delay lets the tablet finish joining room JJ1234 before the offer arrives
-          setTimeout(() => {
-            rtc?.startOffer();
-          }, 400);
         }
 
-        if (
-          (msg.type === "peer-ready" ||
-            msg.type === "peer-joined" ||
-            (msg.type === "joined" && Number(msg.peerCount) >= 2)) &&
-          roleEl.value === "sender"
-        ) {
-          await rtc.startOffer();
+        if (msg.type === "error") {
+          lastNote = `err:${msg.message || "server"}`;
+          renderDiag();
           return;
         }
+
+        if (msg.type === "sdp") counts.sdp += 1;
+        if (msg.type === "ice") counts.ice += 1;
         await rtc.handleSignal(msg);
+        renderDiag();
       };
 
-      signalingSocket.onerror = () => {
-        pushDiag("ws:error");
-        statusEl.textContent = `Status: Room ${code} | Signaling connection error`;
+      ws.onclose = () => {
+        lastNote = "ws:closed";
+        renderDiag();
       };
-    });
-
-    async function launchTracker() {
-      trackerReadoutEl.textContent = "Tracker: loading HandLandmarker...";
-      let clickCount = 0;
-      let lastGesture = "none";
-      let clickFlashUntilMs = 0;
-
-      try {
-        await startHandTracking(video, previewCanvas, (frame) => {
-          const now = performance.now();
-
-          if (!frame.detected) {
-            trackerReadoutEl.textContent =
-              `Tracker: no hand detected | gesture=${lastGesture} | clicks=${clickCount}`;
-            sendPointerWithFallback({
-              type: "pointer",
-              x: null,
-              y: null,
-              space: "none",
-              gesture: "none",
-              clickEvent: false,
-              t: Date.now(),
-            });
-            return;
-          }
-
-          if (frame.clickEvent) {
-            clickCount += 1;
-            clickFlashUntilMs = now + 400;
-          }
-          if (frame.gesture) {
-            lastGesture = frame.gesture;
-          }
-
-          let outX = frame.x;
-          let outY = frame.y;
-          let space = "norm";
-
-          if (homography && video.videoWidth && video.videoHeight) {
-            const mapped = applyHomography(
-              homography,
-              frame.x * video.videoWidth,
-              frame.y * video.videoHeight
-            );
-            outX = mapped.x;
-            outY = mapped.y;
-            space = "cal";
-          }
-
-          const displayGesture = now < clickFlashUntilMs ? "click!" : lastGesture;
-
-          trackerReadoutEl.textContent =
-            `Tracker (${space}): x=${outX.toFixed(3)} y=${outY.toFixed(3)} | ` +
-            `gesture=${displayGesture} | clicks=${clickCount} | dwell=${frame.dwellMs}ms`;
-
-          if (frame.clickEvent || now - lastSentMs >= 33) {
-            lastSentMs = now;
-            sendPointerWithFallback({
-              type: "pointer",
-              x: outX,
-              y: outY,
-              space,
-              gesture: frame.gesture,
-              clickEvent: Boolean(frame.clickEvent),
-              t: Date.now(),
-            });
-          }
-        });
-      } catch (err) {
-        trackerReadoutEl.textContent = `Tracker error: ${err.message}`;
-        console.error(err);
-      }
     }
 
-    document.getElementById("startCamBtn").addEventListener("click", async () => {
-      stopHandTracking();
+    camBtn.addEventListener("click", async () => {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
+        video: { facingMode: "environment" },
         audio: false,
       });
-      video.srcObject = stream;
-      camState = "cam:live";
-      renderStatus();
-
-      if (video.readyState >= 2) {
-        await launchTracker();
-      } else {
-        video.addEventListener("loadeddata", launchTracker, { once: true });
-      }
+      videoEl.srcObject = stream;
+      await videoEl.play();
+      lastNote = "cam:live";
+      renderDiag();
     });
 
-    document.getElementById("calGateBtn").addEventListener("click", () => {
-      const ok = confirm("Is the projection surface flat and unobstructed?");
-      if (!ok) {
-        statusEl.textContent = "Status: Calibration aborted (surface not confirmed flat)";
-        return;
-      }
-      calOverlay.style.display = "block";
+    testClickBtn.addEventListener("click", () => {
+      sendPointer({ x: 0.5, y: 0.5, clickEvent: true });
+      lastNote = "tx:test-click";
+      renderDiag();
     });
 
-    document.getElementById("exitCalBtn").addEventListener("click", () => {
-      calOverlay.style.display = "none";
-    });
-
-    document.getElementById("autoCalBtn").addEventListener("click", () => {
-      if (!video.videoWidth) return alert("Start the rear camera first.");
-      previewCanvas.width = video.videoWidth;
-      previewCanvas.height = video.videoHeight;
-      ctx.drawImage(video, 0, 0);
-      const img = ctx.getImageData(0, 0, previewCanvas.width, previewCanvas.height);
-
-      // Placeholder corner extraction hook; replace with averaged red-quad detector
-      const sampleCorners = [
-        { x: 0, y: 0 },
-        { x: img.width, y: 0 },
-        { x: img.width, y: img.height },
-        { x: 0, y: img.height },
-      ];
-      const sorted = sortCorners(sampleCorners);
-      homography = computeHomography(sorted);
-      const testPt = applyHomography(homography, img.width * 0.5, img.height * 0.5);
-      statusEl.textContent = `Status: Homography ready (center=${testPt.x.toFixed(2)}, ${testPt.y.toFixed(2)})`;
-    });
-
-    window.addEventListener("beforeunload", () => {
-      stopHandTracking();
-      rtc?.close();
-      signalingSocket?.close();
-    });
+    roleEl.addEventListener("change", syncRolePanels);
+    connectBtn.addEventListener("click", connect);
+    syncRolePanels();
   </script>
 </body>
 </html>

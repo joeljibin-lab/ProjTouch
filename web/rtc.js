@@ -1,38 +1,47 @@
-const DEFAULT_ICE = [{ urls: "stun:stun.l.google.com:19302" }];
+const DEFAULT_ICE = [
+  { urls: "stun:stun.l.google.com:19302" },
+  // Optional TURN entry for cross-NAT P2P:
+  // {
+  //   urls: ["turn:YOUR_TURN_HOST:3478", "turns:YOUR_TURN_HOST:5349"],
+  //   username: "YOUR_USERNAME",
+  //   credential: "YOUR_PASSWORD",
+  // },
+];
 
 export class ProjTouchRTC {
-  constructor({ role, onMessage, onStateChange, onLog }) {
+  constructor({ role, onMessage, onStateChange, onLog, iceServers = DEFAULT_ICE }) {
     this.role = role; // "sender" | "tablet"
     this.onMessage = onMessage;
     this.onStateChange = onStateChange;
     this.onLog = onLog ?? (() => {});
+    this.iceServers = iceServers;
 
     this.pc = null;
     this.channel = null;
     this.sendSignal = null;
     this.pendingIce = [];
     this.makingOffer = false;
+    this.offerSent = false;
   }
 
   attachSignaling(sendSignalFn) {
     this.sendSignal = sendSignalFn;
   }
 
+  isChannelOpen() {
+    return this.channel?.readyState === "open";
+  }
+
   ensurePeerConnection() {
     if (this.pc) return this.pc;
 
-    const pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE });
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
     this.pc = pc;
 
     pc.onicecandidate = (ev) => {
       if (ev.candidate && this.sendSignal) {
-        this.onLog(`tx ice (${ev.candidate.type ?? "cand"})`);
         this.sendSignal({ type: "ice", candidate: ev.candidate });
       }
-    };
-
-    pc.onicegatheringstatechange = () => {
-      this.onLog(`iceGathering:${pc.iceGatheringState}`);
     };
 
     pc.onconnectionstatechange = () => {
@@ -48,7 +57,6 @@ export class ProjTouchRTC {
       this.bindChannel(ch);
     } else {
       pc.ondatachannel = (ev) => {
-        this.onLog(`rx dc:${ev.channel.label}`);
         this.bindChannel(ev.channel);
       };
     }
@@ -66,20 +74,20 @@ export class ProjTouchRTC {
       this.onLog("dc:closed");
       this.onStateChange?.("datachannel:closed");
     };
-    ch.onerror = (ev) => {
-      this.onLog(`dc:error ${ev?.error?.message ?? ""}`);
+    ch.onerror = () => {
+      this.onLog("dc:error");
     };
     ch.onmessage = (ev) => {
       try {
         this.onMessage?.(JSON.parse(ev.data));
       } catch {
-        // ignore malformed frame
+        // Ignore malformed payloads
       }
     };
   }
 
   async startOffer() {
-    if (this.makingOffer) return;
+    if (this.role !== "sender" || this.makingOffer || this.offerSent) return;
     const pc = this.ensurePeerConnection();
     if (pc.signalingState !== "stable") return;
 
@@ -87,10 +95,11 @@ export class ProjTouchRTC {
     try {
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      this.onLog("tx offer");
+      this.offerSent = true;
+      this.onLog("tx:offer");
       this.sendSignal?.({ type: "sdp", sdp: pc.localDescription });
     } catch (err) {
-      this.onLog(`offer err:${err.message}`);
+      this.onLog(`offer-err:${err.message}`);
     } finally {
       this.makingOffer = false;
     }
@@ -98,13 +107,11 @@ export class ProjTouchRTC {
 
   async handleSignal(msg) {
     if (!msg || typeof msg !== "object") return;
-    this.onLog(`rx sig:${msg.type ?? "unknown"}`);
 
-    if (
-      (msg.type === "peer-joined" || msg.type === "peer-ready") &&
-      this.role === "sender"
-    ) {
-      await this.startOffer();
+    if (msg.type === "peer-ready" || msg.type === "peer-joined") {
+      if (this.role === "sender") {
+        await this.startOffer();
+      }
       return;
     }
 
@@ -112,11 +119,11 @@ export class ProjTouchRTC {
 
     if (msg.type === "sdp" && msg.sdp) {
       const desc = msg.sdp;
-      const offerCollision =
+      const collision =
         desc.type === "offer" &&
         (this.makingOffer || pc.signalingState !== "stable");
 
-      if (offerCollision) {
+      if (collision) {
         if (this.role === "tablet") return;
         await pc.setLocalDescription({ type: "rollback" });
       }
@@ -126,12 +133,12 @@ export class ProjTouchRTC {
         if (desc.type === "offer") {
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
-          this.onLog("tx answer");
+          this.onLog("tx:answer");
           this.sendSignal?.({ type: "sdp", sdp: pc.localDescription });
         }
         await this.flushIce();
       } catch (err) {
-        this.onLog(`sdp err:${err.message}`);
+        this.onLog(`sdp-err:${err.message}`);
       }
       return;
     }
@@ -144,7 +151,7 @@ export class ProjTouchRTC {
           this.pendingIce.push(msg.candidate);
         }
       } catch (err) {
-        this.onLog(`ice err:${err.message}`);
+        this.onLog(`ice-err:${err.message}`);
       }
     }
   }
@@ -152,17 +159,15 @@ export class ProjTouchRTC {
   async flushIce() {
     if (!this.pc?.remoteDescription) return;
     while (this.pendingIce.length) {
-      const c = this.pendingIce.shift();
-      await this.pc.addIceCandidate(c);
+      const cand = this.pendingIce.shift();
+      await this.pc.addIceCandidate(cand);
     }
   }
 
   sendPointer(payload) {
-    if (this.channel?.readyState === "open") {
-      this.channel.send(JSON.stringify(payload));
-      return true;
-    }
-    return false;
+    if (!this.isChannelOpen()) return false;
+    this.channel.send(JSON.stringify(payload));
+    return true;
   }
 
   close() {
@@ -172,5 +177,6 @@ export class ProjTouchRTC {
     this.pc = null;
     this.pendingIce = [];
     this.makingOffer = false;
+    this.offerSent = false;
   }
 }
