@@ -305,7 +305,7 @@
         if (
           (msg.type === "peer-ready" ||
             msg.type === "peer-joined" ||
-            (msg.type === "joined" && msg.peerCount >= 2)) &&
+            (msg.type === "joined" && Number(msg.peerCount) >= 2)) &&
           roleEl.value === "sender"
         ) {
           await rtc.startOffer();
