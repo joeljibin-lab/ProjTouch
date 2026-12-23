@@ -92,6 +92,7 @@
       <button id="connectBtn">Connect</button>
     </div>
     <p id="status" class="muted">Status: Disconnected</p>
+    <p id="diagLog" class="muted" style="font-family:monospace;font-size:0.8rem;word-break:break-all">Diag: none</p>
   </div>
 
   <div class="card" id="senderPanel">
@@ -136,6 +137,7 @@
     const senderPanel = document.getElementById("senderPanel");
     const tabletPanel = document.getElementById("tabletPanel");
     const statusEl = document.getElementById("status");
+    const diagEl = document.getElementById("diagLog");
     const trackerReadoutEl = document.getElementById("trackerReadout");
     const tabletReadoutEl = document.getElementById("tabletReadout");
     const calOverlay = document.getElementById("calOverlay");
@@ -152,6 +154,23 @@
     let tabletClicks = 0;
     let clickFlashTimer = null;
 
+    let rtcState = "rtc:new";
+    let camState = "";
+    let sigCounts = { join: 0, peerJoined: 0, sdp: 0, ice: 0, pointer: 0 };
+
+    function pushDiag(entry) {
+      diagEl.textContent =
+        `Diag: j=${sigCounts.join} pj=${sigCounts.peerJoined} sdp=${sigCounts.sdp} ` +
+        `ice=${sigCounts.ice} ptr=${sigCounts.pointer} | ${entry}`;
+    }
+
+    function renderStatus() {
+      const base = roomCode ? `Room ${roomCode}` : "Disconnected";
+      const parts = [base, rtcState];
+      if (camState) parts.push(camState);
+      statusEl.textContent = `Status: ${parts.join(" | ")}`;
+    }
+
     function syncRolePanels() {
       const isSender = roleEl.value === "sender";
       senderPanel.style.display = isSender ? "block" : "none";
@@ -167,6 +186,15 @@
 
     function sendSignal(payload) {
       if (signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
+        signalingSocket.send(
+          JSON.stringify({ code: roomCode, role: roleEl.value, ...payload })
+        );
+      }
+    }
+
+    function sendPointerWithFallback(payload) {
+      const sentOverRtc = rtc?.sendPointer(payload);
+      if (!sentOverRtc && signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
         signalingSocket.send(
           JSON.stringify({ code: roomCode, role: roleEl.value, ...payload })
         );
@@ -194,7 +222,6 @@
         return;
       }
 
-      // Normalize calibrated pixel coords if homography output is in video space
       let nx = msg.x;
       let ny = msg.y;
       if (msg.space === "cal" && video.videoWidth && video.videoHeight) {
@@ -230,13 +257,19 @@
       if (!code) return alert("Enter a pairing code first.");
 
       roomCode = code;
+      rtcState = "rtc:new";
+      sigCounts = { join: 0, peerJoined: 0, sdp: 0, ice: 0, pointer: 0 };
+      renderStatus();
+
       rtc?.close();
       rtc = new ProjTouchRTC({
         role: roleEl.value,
         onMessage: handleTabletPointer,
         onStateChange: (state) => {
-          statusEl.textContent = `Status: Room ${code} | ${state}`;
+          rtcState = state;
+          renderStatus();
         },
+        onLog: (entry) => pushDiag(entry),
       });
       rtc.attachSignaling(sendSignal);
 
@@ -245,7 +278,8 @@
 
       signalingSocket.onopen = () => {
         signalingSocket.send(JSON.stringify({ type: "join", code, role: roleEl.value }));
-        statusEl.textContent = `Status: Joined room ${code} (waiting for peer)`;
+        pushDiag("tx join");
+        statusEl.textContent = `Status: Room ${code} | ${rtcState} (waiting for peer)`;
       };
 
       signalingSocket.onmessage = async (ev) => {
@@ -255,6 +289,18 @@
         } catch {
           return;
         }
+        if (msg.type === "joined") sigCounts.join += 1;
+        if (msg.type === "peer-joined") sigCounts.peerJoined += 1;
+        if (msg.type === "sdp") sigCounts.sdp += 1;
+        if (msg.type === "ice") sigCounts.ice += 1;
+        if (msg.type === "pointer") {
+          sigCounts.pointer += 1;
+          pushDiag("rx ws pointer");
+          handleTabletPointer(msg);
+          return;
+        }
+        pushDiag(`rx ${msg.type ?? "msg"}`);
+
         if (msg.type === "joined" && msg.peerCount >= 2 && roleEl.value === "sender") {
           await rtc.startOffer();
           return;
@@ -263,7 +309,8 @@
       };
 
       signalingSocket.onerror = () => {
-        statusEl.textContent = "Status: Signaling connection error";
+        pushDiag("ws:error");
+        statusEl.textContent = `Status: Room ${code} | Signaling connection error`;
       };
     });
 
@@ -280,7 +327,7 @@
           if (!frame.detected) {
             trackerReadoutEl.textContent =
               `Tracker: no hand detected | gesture=${lastGesture} | clicks=${clickCount}`;
-            rtc?.sendPointer({
+            sendPointerWithFallback({
               type: "pointer",
               x: null,
               y: null,
@@ -321,9 +368,9 @@
             `Tracker (${space}): x=${outX.toFixed(3)} y=${outY.toFixed(3)} | ` +
             `gesture=${displayGesture} | clicks=${clickCount} | dwell=${frame.dwellMs}ms`;
 
-          if (rtc && (frame.clickEvent || now - lastSentMs >= 33)) {
+          if (frame.clickEvent || now - lastSentMs >= 33) {
             lastSentMs = now;
-            rtc.sendPointer({
+            sendPointerWithFallback({
               type: "pointer",
               x: outX,
               y: outY,
@@ -347,7 +394,8 @@
         audio: false,
       });
       video.srcObject = stream;
-      statusEl.textContent = "Status: Rear camera active";
+      camState = "cam:live";
+      renderStatus();
 
       if (video.readyState >= 2) {
         await launchTracker();
