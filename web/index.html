@@ -64,6 +64,18 @@
       margin-top: 12px;
     }
     .muted { color: var(--muted); font-size: 0.9rem; }
+    #remoteCursor {
+      display: none;
+      position: fixed;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 3px solid #38bdf8;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 1001;
+      transition: border-color 80ms linear;
+    }
   </style>
 </head>
 <body>
@@ -99,6 +111,7 @@
       <button id="calGateBtn">Show Red Calibration Frame</button>
       <input id="bridgeToken" placeholder="Local companion token" />
     </div>
+    <p id="tabletReadout" class="muted">Receiver: waiting for pointer stream</p>
     <p class="muted">Security: Only pair with your own phone; local bridge binds to 127.0.0.1.</p>
   </div>
 
@@ -112,29 +125,143 @@
     </button>
   </div>
 
+  <div id="remoteCursor"></div>
+
   <script type="module">
     import { sortCorners, computeHomography, applyHomography } from "./math.js";
     import { startHandTracking, stopHandTracking } from "./tracker.js";
+    import { ProjTouchRTC } from "./rtc.js";
 
+    const roleEl = document.getElementById("role");
+    const senderPanel = document.getElementById("senderPanel");
+    const tabletPanel = document.getElementById("tabletPanel");
     const statusEl = document.getElementById("status");
     const trackerReadoutEl = document.getElementById("trackerReadout");
+    const tabletReadoutEl = document.getElementById("tabletReadout");
     const calOverlay = document.getElementById("calOverlay");
+    const remoteCursor = document.getElementById("remoteCursor");
     const video = document.getElementById("video");
     const previewCanvas = document.getElementById("previewCanvas");
     const ctx = previewCanvas.getContext("2d", { willReadFrequently: true });
 
     let homography = null;
     let signalingSocket = null;
+    let rtc = null;
+    let roomCode = "";
+    let lastSentMs = 0;
+    let tabletClicks = 0;
+    let clickFlashTimer = null;
+
+    function syncRolePanels() {
+      const isSender = roleEl.value === "sender";
+      senderPanel.style.display = isSender ? "block" : "none";
+      tabletPanel.style.display = isSender ? "none" : "block";
+      if (!isSender) {
+        stopHandTracking();
+      } else {
+        remoteCursor.style.display = "none";
+      }
+    }
+    roleEl.addEventListener("change", syncRolePanels);
+    syncRolePanels();
+
+    function sendSignal(payload) {
+      if (signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
+        signalingSocket.send(
+          JSON.stringify({ code: roomCode, role: roleEl.value, ...payload })
+        );
+      }
+    }
+
+    async function forwardTapToLocalBridge(x, y) {
+      const token = document.getElementById("bridgeToken").value.trim();
+      try {
+        await fetch("http://127.0.0.1:8765/tap", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ x, y, token }),
+        });
+      } catch {
+        // Companion bridge not running yet during browser smoke test
+      }
+    }
+
+    function handleTabletPointer(msg) {
+      if (msg.type !== "pointer" || roleEl.value !== "tablet") return;
+
+      if (typeof msg.x !== "number" || typeof msg.y !== "number") {
+        remoteCursor.style.display = "none";
+        return;
+      }
+
+      // Normalize calibrated pixel coords if homography output is in video space
+      let nx = msg.x;
+      let ny = msg.y;
+      if (msg.space === "cal" && video.videoWidth && video.videoHeight) {
+        nx = msg.x / video.videoWidth;
+        ny = msg.y / video.videoHeight;
+      }
+
+      const clampedX = Math.max(0, Math.min(1, nx));
+      const clampedY = Math.max(0, Math.min(1, ny));
+
+      remoteCursor.style.display = "block";
+      remoteCursor.style.left = `${clampedX * window.innerWidth}px`;
+      remoteCursor.style.top = `${clampedY * window.innerHeight}px`;
+
+      if (msg.clickEvent) {
+        tabletClicks += 1;
+        remoteCursor.style.borderColor = "#22c55e";
+        clearTimeout(clickFlashTimer);
+        clickFlashTimer = setTimeout(() => {
+          remoteCursor.style.borderColor = "#38bdf8";
+        }, 350);
+        forwardTapToLocalBridge(clampedX, clampedY);
+      }
+
+      tabletReadoutEl.textContent =
+        `Receiver: (${clampedX.toFixed(3)}, ${clampedY.toFixed(3)}) | ` +
+        `gesture=${msg.gesture ?? "none"} | clicks=${tabletClicks}`;
+    }
 
     document.getElementById("connectBtn").addEventListener("click", () => {
       const code = document.getElementById("code").value.trim().toUpperCase();
       const url = document.getElementById("signalUrl").value.trim();
       if (!code) return alert("Enter a pairing code first.");
+
+      roomCode = code;
+      rtc?.close();
+      rtc = new ProjTouchRTC({
+        role: roleEl.value,
+        onMessage: handleTabletPointer,
+        onStateChange: (state) => {
+          statusEl.textContent = `Status: Room ${code} | ${state}`;
+        },
+      });
+      rtc.attachSignaling(sendSignal);
+
+      signalingSocket?.close();
       signalingSocket = new WebSocket(url);
+
       signalingSocket.onopen = () => {
-        signalingSocket.send(JSON.stringify({ type: "join", code }));
-        statusEl.textContent = `Status: Joined room ${code}`;
+        signalingSocket.send(JSON.stringify({ type: "join", code, role: roleEl.value }));
+        statusEl.textContent = `Status: Joined room ${code} (waiting for peer)`;
       };
+
+      signalingSocket.onmessage = async (ev) => {
+        let msg;
+        try {
+          msg = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (msg.type === "joined" && msg.peerCount >= 2 && roleEl.value === "sender") {
+          await rtc.startOffer();
+          return;
+        }
+        await rtc.handleSignal(msg);
+      };
+
       signalingSocket.onerror = () => {
         statusEl.textContent = "Status: Signaling connection error";
       };
@@ -153,6 +280,15 @@
           if (!frame.detected) {
             trackerReadoutEl.textContent =
               `Tracker: no hand detected | gesture=${lastGesture} | clicks=${clickCount}`;
+            rtc?.sendPointer({
+              type: "pointer",
+              x: null,
+              y: null,
+              space: "none",
+              gesture: "none",
+              clickEvent: false,
+              t: Date.now(),
+            });
             return;
           }
 
@@ -184,6 +320,19 @@
           trackerReadoutEl.textContent =
             `Tracker (${space}): x=${outX.toFixed(3)} y=${outY.toFixed(3)} | ` +
             `gesture=${displayGesture} | clicks=${clickCount} | dwell=${frame.dwellMs}ms`;
+
+          if (rtc && (frame.clickEvent || now - lastSentMs >= 33)) {
+            lastSentMs = now;
+            rtc.sendPointer({
+              type: "pointer",
+              x: outX,
+              y: outY,
+              space,
+              gesture: frame.gesture,
+              clickEvent: Boolean(frame.clickEvent),
+              t: Date.now(),
+            });
+          }
         });
       } catch (err) {
         trackerReadoutEl.textContent = `Tracker error: ${err.message}`;
@@ -240,7 +389,11 @@
       statusEl.textContent = `Status: Homography ready (center=${testPt.x.toFixed(2)}, ${testPt.y.toFixed(2)})`;
     });
 
-    window.addEventListener("beforeunload", () => stopHandTracking());
+    window.addEventListener("beforeunload", () => {
+      stopHandTracking();
+      rtc?.close();
+      signalingSocket?.close();
+    });
   </script>
 </body>
 </html>
