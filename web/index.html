@@ -291,7 +291,9 @@
           return;
         }
         if (msg.type === "joined") sigCounts.join += 1;
-        if (msg.type === "peer-joined") sigCounts.peerJoined += 1;
+        if (msg.type === "peer-joined" || msg.type === "peer-ready") {
+          sigCounts.peerJoined += 1;
+        }
         if (msg.type === "sdp") sigCounts.sdp += 1;
         if (msg.type === "ice") sigCounts.ice += 1;
         if (msg.type === "pointer") {
@@ -301,6 +303,12 @@
           return;
         }
         pushDiag(`rx ${msg.type ?? "msg"}`);
+        if (msg.type === "joined" && roleEl.value === "sender") {
+          // Small delay lets the tablet finish joining room JJ1234 before the offer arrives
+          setTimeout(() => {
+            rtc?.startOffer();
+          }, 400);
+        }
 
         if (
           (msg.type === "peer-ready" ||
