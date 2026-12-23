@@ -1,280 +1,325 @@
-import {
-  FilesetResolver,
-  HandLandmarker,
-} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs";
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ProjTouch</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 16px; }
+    .card { max-width: 780px; margin: 0 auto 16px; background: #1e293b; border-radius: 12px; padding: 16px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    input, select, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; }
+    button { background: #2563eb; border: none; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #334155; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: #cbd5e1; }
+    .stage { position: relative; width: 100%; max-width: 640px; aspect-ratio: 4 / 3; background: #020617; border-radius: 8px; overflow: hidden; margin-top: 8px; }
+    .stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .stage video { opacity: 0.35; }
+    #cursorDot { position: fixed; width: 18px; height: 18px; border-radius: 999px; background: rgba(56, 189, 248, 0.85); border: 2px solid #fff; transform: translate(-50%, -50%); pointer-events: none; display: none; z-index: 9999; }
+  </style>
+</head>
+<body>
+  <div id="cursorDot"></div>
 
-const MODEL_URL =
-  "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task";
+  <div class="card">
+    <h1>ProjTouch</h1>
+    <div class="row">
+      <select id="role">
+        <option value="tablet">Tablet (Display + Receiver)</option>
+        <option value="sender">Phone (Camera Sender)</option>
+      </select>
+      <input id="code" value="HH1234" maxlength="6" />
+      <input id="signalUrl" value="wss://projtouch.onrender.com" style="flex:1;min-width:220px;" />
+      <button id="connectBtn" type="button">Connect</button>
+    </div>
+    <div id="status">Status: disconnected</div>
+    <div id="diag" class="mono">Diag: j=0 pj=0 sdp=0 ice=0 ptr=0 clk=0 | idle</div>
+  </div>
 
-let landmarker = null;
-let rafId = null;
-let lastVideoTime = -1;
+  <div class="card" id="senderPanel">
+    <h2>Sender Camera &amp; Calibration</h2>
+    <div class="row">
+      <button id="camBtn" type="button">Start Rear Camera</button>
+      <button id="stopCamBtn" class="secondary" type="button">Stop Camera</button>
+      <button id="testClickBtn" class="secondary" type="button">Send Test Click (0.5, 0.5)</button>
+    </div>
+    <div id="trackerStatus" class="mono">Tracker: idle</div>
+    <div class="stage">
+      <video id="video" playsinline muted></video>
+      <canvas id="trackerCanvas"></canvas>
+    </div>
+  </div>
 
-function dist2D(a, b) {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
+  <div class="card" id="receiverPanel">
+    <h2>Tablet Calibration &amp; Bridge</h2>
+    <div class="row">
+      <input id="bridgeToken" placeholder="Local companion token" />
+      <input id="bridgeUrl" value="http://127.0.0.1:8765/tap" style="flex:1;min-width:220px;" />
+    </div>
+    <div id="receiverReadout" class="mono">Receiver: waiting for pointer stream</div>
+  </div>
 
-function isIndexPointing(lm) {
-  const wrist = lm[0];
-  const indexMcp = lm[5];
-  const indexPip = lm[6];
-  const indexTip = lm[8];
+  <script type="module">
+    import { ProjTouchRTC } from "./rtc.js?v=5";
+    import { startHandTracking, stopHandTracking } from "./tracker.js?v=5";
 
-  const middleMcp = lm[9];
-  const middlePip = lm[10];
-  const middleTip = lm[12];
+    const roleEl = document.getElementById("role");
+    const codeEl = document.getElementById("code");
+    const signalUrlEl = document.getElementById("signalUrl");
+    const connectBtn = document.getElementById("connectBtn");
+    const statusEl = document.getElementById("status");
+    const diagEl = document.getElementById("diag");
+    const camBtn = document.getElementById("camBtn");
+    const stopCamBtn = document.getElementById("stopCamBtn");
+    const testClickBtn = document.getElementById("testClickBtn");
+    const trackerStatusEl = document.getElementById("trackerStatus");
+    const videoEl = document.getElementById("video");
+    const canvasEl = document.getElementById("trackerCanvas");
+    const receiverReadout = document.getElementById("receiverReadout");
+    const bridgeTokenEl = document.getElementById("bridgeToken");
+    const bridgeUrlEl = document.getElementById("bridgeUrl");
+    const cursorDot = document.getElementById("cursorDot");
 
-  const ringPip = lm[14];
-  const ringTip = lm[16];
+    let ws = null;
+    let rtc = null;
+    let roomCode = "";
+    let lastNote = "idle";
+    let lastTapAt = 0;
+    let cameraStream = null;
+    let trackingStarting = false;
+    let localClicks = 0;
 
-  const pinkyPip = lm[18];
-  const pinkyTip = lm[20];
+    const counts = { j: 0, pj: 0, sdp: 0, ice: 0, ptr: 0, clk: 0 };
 
-  // Slightly relaxed extension & curl ratios for natural hand angles
-  const indexExtended =
-    dist2D(indexTip, wrist) > dist2D(indexPip, wrist) * 1.05 &&
-    dist2D(indexTip, indexMcp) > dist2D(indexPip, indexMcp) * 1.03 &&
-    dist2D(indexTip, indexMcp) > dist2D(wrist, indexMcp) * 0.42;
-
-  const middleCurled = dist2D(middleTip, wrist) < dist2D(middlePip, wrist) * 1.15;
-  const ringCurled = dist2D(ringTip, wrist) < dist2D(ringPip, wrist) * 1.15;
-  const pinkyCurled = dist2D(pinkyTip, wrist) < dist2D(pinkyPip, wrist) * 1.16;
-
-  const thumbTip = lm[4];
-  const handScale = Math.max(dist2D(wrist, middleMcp), 1e-4);
-  const thumbTucked = dist2D(thumbTip, middleMcp) / handScale < 1.22;
-
-  return indexExtended && middleCurled && ringCurled && pinkyCurled && thumbTucked;
-}
-
-export async function initHandTracker() {
-  if (landmarker) return landmarker;
-
-  const vision = await FilesetResolver.forVisionTasks(
-    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm"
-  );
-
-  landmarker = await HandLandmarker.createFromOptions(vision, {
-    baseOptions: {
-      modelAssetPath: MODEL_URL,
-      delegate: "GPU",
-    },
-    runningMode: "VIDEO",
-    numHands: 1,
-    minHandDetectionConfidence: 0.6,
-    minHandPresenceConfidence: 0.6,
-    minTrackingConfidence: 0.6,
-  });
-
-  return landmarker;
-}
-
-export async function startHandTracking(videoEl, canvasEl, onFrame) {
-  stopHandTracking();
-  const detector = await initHandTracker();
-  const ctx = canvasEl ? canvasEl.getContext("2d") : null;
-
-  let baselineRelZ = null;
-  let prevRelZ = null;
-  let pokeActive = false;
-  let clickFiredInPoke = false;
-  let pokeStartMs = 0;
-  let pokeAnchor = null;
-  let maxDrift = 0;
-  let lastClickMs = -9999;
-  let hoverSinceMs = 0;
-  let armedForNextClick = true;
-  let lastCancelReason = "none";
-
-  const POKE_ENTER_DELTA_Z = -0.035;
-  const POKE_EXIT_DELTA_Z = -0.012;
-  const MAX_INSTANT_Z_JUMP = 0.28; // filters extreme palm-occlusion depth flips
-  const MAX_POKE_DRIFT = 0.12; // allows minor wall-touch slip before cancelling
-  const MIN_POKE_MS = 40;
-  const MAX_POKE_MS = 850;
-  const CLICK_COOLDOWN_MS = 400;
-  const REARM_HOVER_MS = 90;
-
-  const resetPoke = (relZ, rearm = false, reason = "none") => {
-    pokeActive = false;
-    clickFiredInPoke = false;
-    pokeAnchor = null;
-    maxDrift = 0;
-    lastCancelReason = reason;
-    if (relZ !== null && Number.isFinite(relZ)) {
-      baselineRelZ = relZ;
+    function renderDiag() {
+      diagEl.textContent =
+        `Diag: j=${counts.j} pj=${counts.pj} sdp=${counts.sdp} ice=${counts.ice} ptr=${counts.ptr} clk=${counts.clk} | ${lastNote}`;
     }
-    if (rearm) {
-      armedForNextClick = false;
-      hoverSinceMs = 0;
+
+    function setStatus(text) {
+      statusEl.textContent = `Status: ${text}`;
     }
-  };
 
-  const loop = (now) => {
-    if (videoEl.readyState >= 2 && videoEl.currentTime !== lastVideoTime) {
-      lastVideoTime = videoEl.currentTime;
+    function syncRolePanels() {
+      const isSender = roleEl.value === "sender";
+      document.getElementById("senderPanel").style.display = isSender ? "block" : "none";
+      document.getElementById("receiverPanel").style.display = isSender ? "none" : "block";
+    }
 
-      if (
-        canvasEl &&
-        (canvasEl.width !== videoEl.videoWidth || canvasEl.height !== videoEl.videoHeight)
-      ) {
-        canvasEl.width = videoEl.videoWidth || 640;
-        canvasEl.height = videoEl.videoHeight || 480;
-      }
+    async function forwardTapToBridge(x, y) {
+      const now = Date.now();
+      if (now - lastTapAt < 350) return;
+      lastTapAt = now;
 
-      const result = detector.detectForVideo(videoEl, now);
-      const lm = result.landmarks?.[0];
-
-      if (ctx && canvasEl) {
-        ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
-        ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
-      }
-
-      if (lm && lm.length >= 21) {
-        const wrist = lm[0];
-        const middleMcp = lm[9];
-        const indexTip = lm[8];
-
-        const handScale = Math.max(dist2D(wrist, middleMcp), 1e-4);
-        const pointing = isIndexPointing(lm);
-
-        const relZ =
-          ((indexTip.z ?? 0) - (wrist.z ?? 0)) / Math.max(handScale * 4, 0.25);
-        const zStep = prevRelZ === null ? 0 : Math.abs(relZ - prevRelZ);
-        prevRelZ = relZ;
-
-        const likelyOcclusionFlip = zStep > MAX_INSTANT_Z_JUMP;
-
-        if (baselineRelZ === null && !likelyOcclusionFlip) {
-          baselineRelZ = relZ;
-        }
-
-        const deltaZ = relZ - (baselineRelZ ?? relZ);
-        const cooldownReady = now - lastClickMs >= CLICK_COOLDOWN_MS;
-        const depthRecovered = deltaZ > POKE_EXIT_DELTA_Z;
-
-        if (!pokeActive) {
-          // Only drift baseline slowly when resting back near neutral depth
-          if (!likelyOcclusionFlip && pointing && deltaZ > 0.005) {
-            baselineRelZ = baselineRelZ * 0.96 + relZ * 0.04;
-          }
-          if (pointing && !likelyOcclusionFlip && cooldownReady && depthRecovered) {
-            if (hoverSinceMs === 0) hoverSinceMs = now;
-            if (now - hoverSinceMs >= REARM_HOVER_MS) {
-              armedForNextClick = true;
-            }
-          } else {
-            hoverSinceMs = 0;
-            if (!pointing) armedForNextClick = false;
-          }
-        }
-
-        let clickEvent = false;
-        let gesture = pointing ? "hover" : "idle";
-
-        if (
-          armedForNextClick &&
-          cooldownReady &&
-          pointing &&
-          !likelyOcclusionFlip &&
-          !pokeActive &&
-          deltaZ < POKE_ENTER_DELTA_Z
-        ) {
-          pokeActive = true;
-          clickFiredInPoke = false;
-          armedForNextClick = false;
-          pokeStartMs = now;
-          pokeAnchor = { x: indexTip.x, y: indexTip.y };
-          maxDrift = 0;
-          lastCancelReason = "none";
-          gesture = "poke";
-        } else if (pokeActive) {
-          const drift = pokeAnchor ? dist2D(pokeAnchor, indexTip) : 0;
-          if (drift > maxDrift) maxDrift = drift;
-
-          const duration = now - pokeStartMs;
-          const slidAway = drift > MAX_POKE_DRIFT;
-          const timedOut = duration > MAX_POKE_MS;
-          const recovered = deltaZ > POKE_EXIT_DELTA_Z;
-
-          if (slidAway) {
-            resetPoke(relZ, true, "drift");
-            gesture = pointing ? "hover" : "idle";
-          } else if (!pointing || recovered || likelyOcclusionFlip || timedOut) {
-            const validDwell = duration >= MIN_POKE_MS && duration <= MAX_POKE_MS + 150;
-            if (
-              !clickFiredInPoke &&
-              validDwell &&
-              now - lastClickMs >= CLICK_COOLDOWN_MS
-            ) {
-              clickEvent = true;
-              clickFiredInPoke = true;
-              lastClickMs = now;
-              lastCancelReason = "none";
-              gesture = "click";
-            } else {
-              lastCancelReason = timedOut ? "timeout" : "too_short";
-            }
-            resetPoke(relZ, true, lastCancelReason);
-          } else {
-            gesture = clickFiredInPoke ? "hover" : "poke";
-          }
-        }
-
-        const dwellMs = pokeActive ? Math.round(now - pokeStartMs) : 0;
-        const showGreen = pokeActive && !clickFiredInPoke;
-
-        if (ctx && canvasEl) {
-          ctx.fillStyle = showGreen ? "#22c55e" : pointing ? "#38bdf8" : "#94a3b8";
-          for (const pt of lm) {
-            ctx.beginPath();
-            ctx.arc(pt.x * canvasEl.width, pt.y * canvasEl.height, 4, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-
-        onFrame?.({
-          detected: true,
-          pointing,
-          pinch: showGreen,
-          gesture,
-          clickEvent,
-          cancelReason: lastCancelReason,
-          x: indexTip.x,
-          y: indexTip.y,
-          deltaZ,
-          dwellMs,
+      const url = bridgeUrlEl.value.trim();
+      if (!url) return;
+      try {
+        await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-ProjTouch-Token": bridgeTokenEl.value.trim(),
+          },
+          body: JSON.stringify({ x, y, code: roomCode }),
         });
-      } else {
-        if (pokeActive) {
-          resetPoke(null, false, "lost_hand");
-        }
-        prevRelZ = null;
-        onFrame?.({
-          detected: false,
-          pointing: false,
-          pinch: false,
-          gesture: "none",
-          clickEvent: false,
-          cancelReason: lastCancelReason,
-          x: null,
-          y: null,
-          deltaZ: 0,
-          dwellMs: 0,
-        });
+      } catch {
+        lastNote = "bridge-unreachable";
+        renderDiag();
       }
     }
 
-    rafId = requestAnimationFrame(loop);
-  };
+    function handlePointerFrame(msg) {
+      if (roleEl.value !== "tablet") return;
+      counts.ptr += 1;
+      if (msg.clickEvent) counts.clk += 1;
 
-  rafId = requestAnimationFrame(loop);
-}
+      const x = typeof msg.x === "number" ? msg.x : null;
+      const y = typeof msg.y === "number" ? msg.y : null;
 
-export function stopHandTracking() {
-  if (rafId !== null) {
-    cancelAnimationFrame(rafId);
-    rafId = null;
-  }
-  lastVideoTime = -1;
-}
+      if (x !== null && y !== null) {
+        cursorDot.style.display = "block";
+        cursorDot.style.left = `${x * window.innerWidth}px`;
+        cursorDot.style.top = `${y * window.innerHeight}px`;
+        receiverReadout.textContent =
+          `Receiver: (${x.toFixed(3)}, ${y.toFixed(3)}) gesture=${msg.gesture || "idle"} click=${Boolean(msg.clickEvent)}`;
+        if (msg.clickEvent) {
+          forwardTapToBridge(x, y);
+        }
+      }
+      renderDiag();
+    }
+
+    function sendPointer(payload) {
+      if (!roomCode) return;
+      const frame = {
+        type: "pointer",
+        code: roomCode,
+        role: roleEl.value,
+        ts: Date.now(),
+        ...payload,
+      };
+
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(frame));
+        return;
+      }
+      rtc?.sendPointer(frame);
+    }
+
+    function connect() {
+      roomCode = codeEl.value.trim().toUpperCase();
+      if (!roomCode) return;
+
+      ws?.close();
+      rtc?.close();
+
+      Object.keys(counts).forEach((k) => (counts[k] = 0));
+      const role = roleEl.value;
+
+      rtc = new ProjTouchRTC({
+        role,
+        onMessage: handlePointerFrame,
+        onStateChange: (state) => setStatus(`Room ${roomCode} | ${state}`),
+        onLog: (note) => {
+          lastNote = note;
+          renderDiag();
+        },
+      });
+
+      ws = new WebSocket(signalUrlEl.value.trim());
+      rtc.attachSignaling((signalMsg) => {
+        if (signalMsg.type === "sdp") counts.sdp += 1;
+        if (signalMsg.type === "ice") counts.ice += 1;
+        if (ws?.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ code: roomCode, role, ...signalMsg }));
+        }
+        renderDiag();
+      });
+
+      ws.onopen = () => {
+        setStatus(`Room ${roomCode} | ws:open`);
+        ws.send(JSON.stringify({ type: "join", code: roomCode, role }));
+      };
+
+      ws.onmessage = async (ev) => {
+        let msg;
+        try {
+          msg = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+
+        if (msg.type === "joined") {
+          counts.j += 1;
+          lastNote = `rx:joined(${msg.peerCount ?? 1})`;
+          renderDiag();
+          return;
+        }
+
+        if (msg.type === "peer-ready" || msg.type === "peer-joined") {
+          counts.pj += 1;
+          lastNote = `rx:${msg.type}`;
+          renderDiag();
+          if (role === "sender") await rtc.startOffer();
+          return;
+        }
+
+        if (msg.type === "pointer") {
+          handlePointerFrame(msg);
+          return;
+        }
+
+        if (msg.type === "error") {
+          lastNote = `err:${msg.message || "server"}`;
+          renderDiag();
+          return;
+        }
+
+        if (msg.type === "sdp") counts.sdp += 1;
+        if (msg.type === "ice") counts.ice += 1;
+        await rtc.handleSignal(msg);
+        renderDiag();
+      };
+
+      ws.onclose = () => {
+        lastNote = "ws:closed";
+        renderDiag();
+      };
+    }
+
+    async function startCameraAndTracker() {
+      if (trackingStarting) return;
+      trackingStarting = true;
+      try {
+        stopCameraAndTracker(false);
+        cameraStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "environment" },
+          audio: false,
+        });
+        videoEl.srcObject = cameraStream;
+        await videoEl.play();
+
+        trackerStatusEl.textContent = "Tracker: loading MediaPipe...";
+        lastNote = "cam:live";
+        renderDiag();
+
+        await startHandTracking(videoEl, canvasEl, (frame) => {
+          if (!frame.detected || frame.x == null || frame.y == null) {
+            trackerStatusEl.textContent = `Tracker: no hand | localClicks=${localClicks}`;
+            return;
+          }
+
+          if (frame.clickEvent) {
+            localClicks += 1;
+            lastNote = `tx:click(${frame.x.toFixed(2)},${frame.y.toFixed(2)})`;
+            renderDiag();
+          }
+
+          trackerStatusEl.textContent =
+            `Tracker: (${frame.x.toFixed(2)}, ${frame.y.toFixed(2)}) ${frame.gesture} dZ=${Number(frame.deltaZ || 0).toFixed(3)} localClicks=${localClicks}`;
+
+          sendPointer({
+            x: frame.x,
+            y: frame.y,
+            clickEvent: Boolean(frame.clickEvent),
+            gesture: frame.gesture,
+          });
+        });
+      } catch (err) {
+        trackerStatusEl.textContent = `Tracker: cam-err(${err.message || err})`;
+      } finally {
+        trackingStarting = false;
+      }
+    }
+
+    function stopCameraAndTracker(updateLabel = true) {
+      stopHandTracking();
+      if (cameraStream) {
+        for (const track of cameraStream.getTracks()) track.stop();
+        cameraStream = null;
+      }
+      videoEl.srcObject = null;
+      const ctx = canvasEl.getContext("2d");
+      ctx?.clearRect(0, 0, canvasEl.width, canvasEl.height);
+      if (updateLabel) {
+        trackerStatusEl.textContent = `Tracker: stopped | localClicks=${localClicks}`;
+      }
+    }
+
+    camBtn.addEventListener("click", startCameraAndTracker);
+    stopCamBtn.addEventListener("click", () => stopCameraAndTracker(true));
+
+    testClickBtn.addEventListener("click", () => {
+      localClicks += 1;
+      sendPointer({ x: 0.5, y: 0.5, clickEvent: true, gesture: "click" });
+      lastNote = "tx:test-click";
+      trackerStatusEl.textContent = `Tracker: test-click | localClicks=${localClicks}`;
+      renderDiag();
+    });
+
+    roleEl.addEventListener("change", syncRolePanels);
+    connectBtn.addEventListener("click", connect);
+    syncRolePanels();
+  </script>
+</body>
+</html>
