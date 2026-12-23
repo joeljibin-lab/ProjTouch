@@ -15,6 +15,10 @@ function dist2D(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
 function isIndexPointing(lm) {
   const wrist = lm[0];
   const indexMcp = lm[5];
@@ -34,15 +38,15 @@ function isIndexPointing(lm) {
   const indexExtended =
     dist2D(indexTip, wrist) > dist2D(indexPip, wrist) * 1.03 &&
     dist2D(indexTip, indexMcp) > dist2D(indexPip, indexMcp) * 1.01 &&
-    dist2D(indexTip, indexMcp) > dist2D(wrist, indexMcp) * 0.38;
+    dist2D(indexTip, indexMcp) > dist2D(wrist, indexMcp) * 0.36;
 
-  const middleCurled = dist2D(middleTip, wrist) < dist2D(middlePip, wrist) * 1.22;
-  const ringCurled = dist2D(ringTip, wrist) < dist2D(ringPip, wrist) * 1.22;
-  const pinkyCurled = dist2D(pinkyTip, wrist) < dist2D(pinkyPip, wrist) * 1.24;
+  const middleCurled = dist2D(middleTip, wrist) < dist2D(middlePip, wrist) * 1.24;
+  const ringCurled = dist2D(ringTip, wrist) < dist2D(ringPip, wrist) * 1.24;
+  const pinkyCurled = dist2D(pinkyTip, wrist) < dist2D(pinkyPip, wrist) * 1.26;
 
   const thumbTip = lm[4];
   const handScale = Math.max(dist2D(wrist, middleMcp), 1e-4);
-  const thumbTucked = dist2D(thumbTip, middleMcp) / handScale < 1.45;
+  const thumbTucked = dist2D(thumbTip, middleMcp) / handScale < 1.5;
 
   return indexExtended && middleCurled && ringCurled && pinkyCurled && thumbTucked;
 }
@@ -84,79 +88,62 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
   const detector = await initHandTracker();
   const ctx = canvasEl ? canvasEl.getContext("2d") : null;
 
-  // Dual-EMA depth + loom state
-  let slowRelZ = null;
-  let fastRelZ = null;
-  let slowLoom = null;
-  let fastLoom = null;
-  let prevRelZ = null;
-  let prevTip = null;
+  // Neutral anchors (updated ONLY when calm & near neutral)
+  let baseRelZ = null;
+  let baseLoom = null;
 
-  // Poke state machine
+  // Short history buffer for waveform/velocity pattern matching
+  const hist = []; // { t, x, y, relZ, loom, pointing }
+  const MAX_HIST = 14;
+
+  // Poke episode state
   let pokeActive = false;
-  let clickFiredInPoke = false;
   let pokeStartMs = 0;
+  let pokePeakMs = 0;
   let pokeAnchor = null;
-  let maxDrift = 0;
-  let minDeltaZ = 0;
-  let peakLoom = 0;
-  let peakSpeed = 0;
-  let graceFramesLeft = 0;
+  let pokeMinZ = 0;
+  let pokeMaxLoom = 0;
+  let pokeMaxDrift = 0;
+  let pokeMaxSpeedXY = 0;
+  let pokeSawApproach = false;
+  let pokeMissFrames = 0;
 
   // Arming & cooldown
+  let armed = true;
   let lastClickMs = -9999;
-  let hoverSinceMs = 0;
-  let armedForNextClick = true;
   let lastCancelReason = "none";
 
-  // Tuned poke + loom + grace parameters
-  const POKE_ENTER_DELTA_Z = -0.022;
-  const POKE_EXIT_DELTA_Z = -0.006;
-  const FAST_STEP_DELTA_Z = -0.012;
-  const LOOM_ENTER_RATIO = 0.08;
-  const MIN_CLICK_DEPTH_OR_LOOM_Z = -0.015;
-  const MIN_CLICK_LOOM_RATIO = 0.06;
-  const MAX_INSTANT_Z_JUMP = 0.35;
-  const MAX_POKE_DRIFT = 0.28;
-  const SWEEP_SPEED_PER_MS = 0.0032;
-  const MIN_POKE_MS = 25;
-  const MAX_POKE_MS = 1200;
-  const CLICK_COOLDOWN_MS = 260;
-  const REARM_HOVER_MS = 45;
-  const GRACE_FRAMES = 3;
+  // Pattern parameters (tuned to reduce both idle phantoms and missed jabs)
+  const ENTER_DZ = -0.024;
+  const ENTER_LOOM = 0.085;
+  const EXIT_NEUTRAL_DZ = -0.008;
+  const EXIT_NEUTRAL_LOOM = 0.035;
 
-  const commitOrAbortPoke = (relZ, now, reasonHint) => {
-    const duration = now - pokeStartMs;
-    const depthQualifies = minDeltaZ <= MIN_CLICK_DEPTH_OR_LOOM_Z;
-    const loomQualifies = peakLoom >= MIN_CLICK_LOOM_RATIO;
-    const dwellQualifies = duration >= MIN_POKE_MS && duration <= MAX_POKE_MS + 250;
-    const cooldownReady = now - lastClickMs >= CLICK_COOLDOWN_MS;
+  const APPROACH_VZ_PER_S = -0.09; // negative = moving closer in relZ
+  const RETRACT_VZ_PER_S = 0.08; // positive = pulling back
+  const APPROACH_VLOOM_PER_S = 0.28;
+  const RETRACT_VLOOM_PER_S = -0.22;
 
-    let clickEvent = false;
-    if (!clickFiredInPoke && cooldownReady && dwellQualifies && (depthQualifies || loomQualifies)) {
-      clickEvent = true;
-      clickFiredInPoke = true;
-      lastClickMs = now;
-      lastCancelReason = "none";
-    } else {
-      lastCancelReason =
-        reasonHint ||
-        (!dwellQualifies ? (duration < MIN_POKE_MS ? "too_short" : "timeout") : "shallow");
-    }
+  const MAX_SWEEP_SPEED_PER_S = 1.65; // normalized screen units/sec
+  const MAX_POKE_DRIFT = 0.24;
+  const MIN_POKE_MS = 65;
+  const MAX_POKE_MS = 1100;
+  const CLICK_COOLDOWN_MS = 450;
+  const MAX_MISS_FRAMES = 4;
 
+  const resetEpisode = (reason, rearmFromNeutral) => {
     pokeActive = false;
     pokeAnchor = null;
-    graceFramesLeft = 0;
-    armedForNextClick = false;
-    hoverSinceMs = 0;
-
-    // Pull slow baseline slightly back from poked depth so re-arming isn't starved
-    if (relZ !== null && Number.isFinite(relZ)) {
-      slowRelZ = slowRelZ === null ? relZ : Math.max(slowRelZ, relZ + 0.014);
-      fastRelZ = relZ;
+    pokeMinZ = 0;
+    pokeMaxLoom = 0;
+    pokeMaxDrift = 0;
+    pokeMaxSpeedXY = 0;
+    pokeSawApproach = false;
+    pokeMissFrames = 0;
+    lastCancelReason = reason;
+    if (!rearmFromNeutral) {
+      armed = false;
     }
-
-    return clickEvent;
   };
 
   const loop = (now) => {
@@ -191,141 +178,148 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
         const indexTip = lm[8];
 
         const handScale = Math.max(dist2D(wrist, middleMcp), 1e-4);
-        const fingerLen = dist2D(indexMcp, indexTip);
-        const loomMetric = fingerLen / handScale;
+        const loom = dist2D(indexMcp, indexTip) / handScale;
+        const relZ = clamp(
+          ((indexTip.z ?? 0) - (wrist.z ?? 0)) / Math.max(handScale * 4, 0.25),
+          -1,
+          1
+        );
         const pointing = isIndexPointing(lm);
 
-        const tipSpeed =
-          prevTip && now > prevTip.t
-            ? dist2D(prevTip, indexTip) / (now - prevTip.t)
-            : 0;
-        prevTip = { x: indexTip.x, y: indexTip.y, t: now };
-        if (pokeActive && tipSpeed > peakSpeed) peakSpeed = tipSpeed;
+        hist.push({ t: now, x: indexTip.x, y: indexTip.y, relZ, loom, pointing });
+        if (hist.length > MAX_HIST) hist.shift();
 
-        const relZ =
-          ((indexTip.z ?? 0) - (wrist.z ?? 0)) / Math.max(handScale * 4, 0.25);
-        const zStep = prevRelZ === null ? 0 : Math.abs(relZ - prevRelZ);
-        prevRelZ = relZ;
-
-        const likelyOcclusionFlip = zStep > MAX_INSTANT_Z_JUMP;
-
-        if (slowRelZ === null && !likelyOcclusionFlip) {
-          slowRelZ = relZ;
-          fastRelZ = relZ;
-        } else if (!likelyOcclusionFlip) {
-          fastRelZ = fastRelZ === null ? relZ : fastRelZ * 0.55 + relZ * 0.45;
+        // Compute short-window velocities (per second)
+        let speedXY = 0;
+        let vZ = 0;
+        let vLoom = 0;
+        if (hist.length >= 2) {
+          const prev = hist[hist.length - 2];
+          const dt = Math.max((now - prev.t) / 1000, 1e-3);
+          speedXY = dist2D(prev, indexTip) / dt;
+          vZ = (relZ - prev.relZ) / dt;
+          vLoom = (loom - prev.loom) / dt;
+        }
+        if (hist.length >= 4) {
+          const older = hist[hist.length - 4];
+          const dt4 = Math.max((now - older.t) / 1000, 1e-3);
+          const vZ4 = (relZ - older.relZ) / dt4;
+          const vLoom4 = (loom - older.loom) / dt4;
+          if (Math.abs(vZ4) > Math.abs(vZ)) vZ = vZ4;
+          if (Math.abs(vLoom4) > Math.abs(vLoom)) vLoom = vLoom4;
         }
 
-        if (slowLoom === null) {
-          slowLoom = loomMetric;
-          fastLoom = loomMetric;
-        } else {
-          fastLoom = fastLoom * 0.55 + loomMetric * 0.45;
-        }
+        // Reject obvious 1-frame depth flips
+        const zJump = hist.length >= 2 ? Math.abs(relZ - hist[hist.length - 2].relZ) : 0;
+        const badFrame = zJump > 0.32;
 
-        const deltaZ = relZ - (slowRelZ ?? relZ);
-        const fastStepZ = (fastRelZ ?? relZ) - (slowRelZ ?? relZ);
-        const loomRatio = slowLoom > 1e-4 ? (loomMetric - slowLoom) / slowLoom : 0;
+        if (baseRelZ === null && !badFrame) baseRelZ = relZ;
+        if (baseLoom === null && !badFrame) baseLoom = loom;
 
-        const cooldownReady = now - lastClickMs >= CLICK_COOLDOWN_MS;
-        const depthRecovered = deltaZ > POKE_EXIT_DELTA_Z;
+        const dZ = baseRelZ === null ? 0 : relZ - baseRelZ;
+        const dLoom = baseLoom === null ? 0 : (loom - baseLoom) / Math.max(baseLoom, 1e-4);
+
+        const nearNeutral =
+          !badFrame &&
+          dZ > EXIT_NEUTRAL_DZ &&
+          dLoom < EXIT_NEUTRAL_LOOM &&
+          speedXY < MAX_SWEEP_SPEED_PER_S * 0.7;
+
+        const cooldownOk = now - lastClickMs >= CLICK_COOLDOWN_MS;
 
         if (!pokeActive) {
-          // Update slow baselines only during calm/neutral frames so pokes don't get absorbed
-          if (!likelyOcclusionFlip && tipSpeed < SWEEP_SPEED_PER_MS * 0.75) {
-            if (deltaZ > -0.004) {
-              slowRelZ = slowRelZ * 0.95 + relZ * 0.05;
-            }
-            if (loomRatio < 0.03) {
-              slowLoom = slowLoom * 0.95 + loomMetric * 0.05;
-            }
+          // Safe baseline adaptation ONLY when calm and near neutral (no self-feeding boost)
+          if (!badFrame && pointing && nearNeutral && Math.abs(dZ) < 0.025 && Math.abs(dLoom) < 0.06) {
+            baseRelZ = baseRelZ * 0.94 + relZ * 0.06;
+            baseLoom = baseLoom * 0.94 + loom * 0.06;
           }
 
-          if (!likelyOcclusionFlip && cooldownReady && (pointing || hoverSinceMs > 0)) {
-            if (hoverSinceMs === 0) hoverSinceMs = now;
-            if (now - hoverSinceMs >= REARM_HOVER_MS && depthRecovered) {
-              armedForNextClick = true;
-            }
-          } else {
-            hoverSinceMs = 0;
-            if (!pointing) armedForNextClick = false;
+          if (nearNeutral && cooldownOk && pointing) {
+            armed = true;
           }
         }
 
         let clickEvent = false;
         let gesture = pointing ? "hover" : "idle";
 
-        const depthEntry =
-          !likelyOcclusionFlip &&
-          (deltaZ < POKE_ENTER_DELTA_Z ||
-            (fastStepZ < FAST_STEP_DELTA_Z && loomRatio > LOOM_ENTER_RATIO * 0.6));
-        const loomEntry = !likelyOcclusionFlip && loomRatio > LOOM_ENTER_RATIO;
+        const approaching = vZ < APPROACH_VZ_PER_S || vLoom > APPROACH_VLOOM_PER_S;
+        const retracting = vZ > RETRACT_VZ_PER_S || vLoom < RETRACT_VLOOM_PER_S;
+        const enteringDepth = !badFrame && (dZ < ENTER_DZ || dLoom > ENTER_LOOM);
 
-        if (
-          !pokeActive &&
-          armedForNextClick &&
-          cooldownReady &&
-          (pointing || loomEntry) &&
-          (depthEntry || loomEntry)
-        ) {
-          pokeActive = true;
-          clickFiredInPoke = false;
-          armedForNextClick = false;
-          pokeStartMs = now;
-          pokeAnchor = { x: indexTip.x, y: indexTip.y };
-          maxDrift = 0;
-          minDeltaZ = deltaZ;
-          peakLoom = loomRatio;
-          peakSpeed = tipSpeed;
-          graceFramesLeft = GRACE_FRAMES;
-          lastCancelReason = "none";
-          gesture = "poke";
-        } else if (pokeActive) {
+        if (!pokeActive) {
+          if (armed && cooldownOk && pointing && enteringDepth && speedXY < MAX_SWEEP_SPEED_PER_S * 1.25) {
+            pokeActive = true;
+            armed = false;
+            pokeStartMs = now;
+            pokePeakMs = now;
+            pokeAnchor = { x: indexTip.x, y: indexTip.y };
+            pokeMinZ = dZ;
+            pokeMaxLoom = dLoom;
+            pokeMaxDrift = 0;
+            pokeMaxSpeedXY = speedXY;
+            pokeSawApproach = approaching || dZ < ENTER_DZ * 1.25 || dLoom > ENTER_LOOM * 1.25;
+            pokeMissFrames = 0;
+            lastCancelReason = "none";
+            gesture = "poke";
+          }
+        } else {
           const drift = pokeAnchor ? dist2D(pokeAnchor, indexTip) : 0;
-          if (drift > maxDrift) maxDrift = drift;
-          if (deltaZ < minDeltaZ) minDeltaZ = deltaZ;
-          if (loomRatio > peakLoom) peakLoom = loomRatio;
+          pokeMaxDrift = Math.max(pokeMaxDrift, drift);
+          pokeMaxSpeedXY = Math.max(pokeMaxSpeedXY, speedXY);
 
-          const duration = now - pokeStartMs;
-          const severeSweepAbort = drift > MAX_POKE_DRIFT && tipSpeed > SWEEP_SPEED_PER_MS;
-          const timedOut = duration > MAX_POKE_MS;
-          const recovered = depthRecovered && loomRatio < LOOM_ENTER_RATIO * 0.5;
+          if (dZ < pokeMinZ) {
+            pokeMinZ = dZ;
+            pokePeakMs = now;
+          }
+          if (dLoom > pokeMaxLoom) {
+            pokeMaxLoom = dLoom;
+            pokePeakMs = now;
+          }
+          if (approaching) pokeSawApproach = true;
 
-          const frameLooksHealthy =
-            !likelyOcclusionFlip && !severeSweepAbort && !timedOut && (pointing || loomEntry);
-
-          if (frameLooksHealthy) {
-            graceFramesLeft = GRACE_FRAMES;
+          if (!pointing || badFrame) {
+            pokeMissFrames += 1;
           } else {
-            graceFramesLeft -= 1;
+            pokeMissFrames = 0;
           }
 
-          if (severeSweepAbort) {
-            pokeActive = false;
-            pokeAnchor = null;
-            clickFiredInPoke = false;
-            armedForNextClick = false;
-            hoverSinceMs = 0;
-            lastCancelReason = "sweep_drift";
-            gesture = pointing ? "hover" : "idle";
-          } else if (recovered || timedOut || graceFramesLeft <= 0) {
-            const reasonHint = timedOut
-              ? "timeout"
-              : graceFramesLeft <= 0 && !pointing
-                ? "flicker_exit"
-                : null;
-            clickEvent = commitOrAbortPoke(relZ, now, reasonHint);
-            gesture = clickEvent ? "click" : pointing ? "hover" : "idle";
+          const duration = now - pokeStartMs;
+          const isSweepCancel =
+            pokeMaxDrift > MAX_POKE_DRIFT && pokeMaxSpeedXY > MAX_SWEEP_SPEED_PER_S;
+
+          if (isSweepCancel) {
+            resetEpisode("sweep", false);
+          } else if (duration > MAX_POKE_MS) {
+            resetEpisode("timeout", false);
+          } else if (pokeMissFrames >= MAX_MISS_FRAMES) {
+            resetEpisode("lost_hand", false);
           } else {
-            gesture = clickFiredInPoke ? "hover" : "poke";
+            // Pattern completion: approached/entered, then pulled back OR returned toward neutral
+            const returned = nearNeutral || (pokeSawApproach && retracting && now - pokePeakMs >= 35);
+            if (returned) {
+              const peakExcursionOk = pokeMinZ <= ENTER_DZ * 1.05 || pokeMaxLoom >= ENTER_LOOM * 1.05;
+              const waveformOk = pokeSawApproach && duration >= MIN_POKE_MS;
+
+              if (peakExcursionOk && waveformOk && cooldownOk) {
+                clickEvent = true;
+                lastClickMs = now;
+                lastCancelReason = "none";
+                gesture = "click";
+              } else {
+                lastCancelReason = !waveformOk ? "no_pattern" : "shallow";
+              }
+              resetEpisode(lastCancelReason, nearNeutral);
+            } else {
+              gesture = "poke";
+            }
           }
         }
 
         const dwellMs = pokeActive ? Math.round(now - pokeStartMs) : 0;
-        const showGreen = pokeActive && !clickFiredInPoke;
 
         if (ctx && canvasEl) {
-          ctx.fillStyle = showGreen ? "#22c55e" : pointing ? "#38bdf8" : "#94a3b8";
+          ctx.fillStyle =
+            gesture === "click" ? "#facc15" : pokeActive ? "#22c55e" : pointing ? "#38bdf8" : "#94a3b8";
           for (const pt of lm) {
             ctx.beginPath();
             ctx.arc(pt.x * canvasEl.width, pt.y * canvasEl.height, 4, 0, Math.PI * 2);
@@ -336,65 +330,29 @@ export async function startHandTracking(videoEl, canvasEl, onFrame) {
         onFrame?.({
           detected: true,
           pointing,
-          pinch: showGreen,
+          pinch: pokeActive,
           gesture,
           clickEvent,
           cancelReason: lastCancelReason,
           delegate: activeDelegate,
           x: indexTip.x,
           y: indexTip.y,
-          deltaZ,
-          minDeltaZ,
-          loomRatio,
-          peakLoom,
-          maxDrift,
-          peakSpeed,
+          deltaZ: dZ,
+          minDeltaZ: pokeMinZ,
+          loomRatio: dLoom,
+          peakLoom: pokeMaxLoom,
+          maxDrift: pokeMaxDrift,
+          peakSpeed: pokeMaxSpeedXY,
           dwellMs,
         });
       } else {
-        if (pokeActive && graceFramesLeft > 0) {
-          graceFramesLeft -= 1;
-          if (graceFramesLeft === 0) {
-            const duration = now - pokeStartMs;
-            if (duration >= 90 && !clickFiredInPoke && now - lastClickMs >= CLICK_COOLDOWN_MS) {
-              lastClickMs = now;
-              clickFiredInPoke = true;
-              lastCancelReason = "none";
-              onFrame?.({
-                detected: false,
-                pointing: false,
-                pinch: false,
-                gesture: "click",
-                clickEvent: true,
-                cancelReason: "none",
-                delegate: activeDelegate,
-                x: pokeAnchor?.x ?? null,
-                y: pokeAnchor?.y ?? null,
-                deltaZ: minDeltaZ,
-                minDeltaZ,
-                loomRatio: peakLoom,
-                peakLoom,
-                maxDrift,
-                peakSpeed,
-                dwellMs: Math.round(duration),
-              });
-              pokeActive = false;
-              pokeAnchor = null;
-              graceFramesLeft = 0;
-              armedForNextClick = false;
-              hoverSinceMs = 0;
-            } else {
-              commitOrAbortPoke(null, now, "lost_hand");
-            }
+        hist.length = 0;
+        if (pokeActive) {
+          pokeMissFrames += 1;
+          if (pokeMissFrames >= MAX_MISS_FRAMES) {
+            resetEpisode("lost_hand", false);
           }
-        } else if (pokeActive) {
-          pokeActive = false;
-          pokeAnchor = null;
-          clickFiredInPoke = false;
-          lastCancelReason = "lost_hand";
         }
-        prevRelZ = null;
-        prevTip = null;
         onFrame?.({
           detected: false,
           pointing: false,
