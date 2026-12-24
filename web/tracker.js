@@ -2,14 +2,6 @@ import {
   FilesetResolver,
   HandLandmarker,
 } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs";
-import {
-  applyHomography,
-  clamp01,
-  detectBlueScreenQuad,
-  isPointInQuad,
-  quadToHomography,
-  smoothQuad,
-} from "./screenQuad.js";
 
 const MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task";
@@ -19,11 +11,12 @@ let activeDelegate = null;
 let rafId = null;
 let lastVideoTime = -1;
 
-let lockedQuad = null;
-let lockedHomography = null;
-
 function dist2D(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function clamp01(v) {
+  return Math.max(0, Math.min(1, v));
 }
 
 function getFingerExtensionRatios(lm) {
@@ -68,21 +61,7 @@ function getPalmCursor(lm) {
     x += p.x;
     y += p.y;
   }
-  return { x: x / pts.length, y: y / pts.length };
-}
-
-export function setLockedScreenQuad(quad) {
-  if (quad && quad.length === 4) {
-    lockedQuad = quad.map((p) => ({ ...p }));
-    lockedHomography = quadToHomography(lockedQuad);
-  } else {
-    lockedQuad = null;
-    lockedHomography = null;
-  }
-}
-
-export function getLockedScreenQuad() {
-  return lockedQuad ? lockedQuad.map((p) => ({ ...p })) : null;
+  return { x: clamp01(x / pts.length), y: clamp01(y / pts.length) };
 }
 
 export async function initHandTracker() {
@@ -122,45 +101,29 @@ export async function startHandTracking(videoEl, canvasEl, onFrame, options = {}
   const detector = await initHandTracker();
   const ctx = canvasEl ? canvasEl.getContext("2d") : null;
 
-  const autoCalibrateQuad = options.autoCalibrateQuad ?? true;
-  const FIST_CONFIRM_MS = options.fistConfirmMs ?? 140;
+  const CLICK_SETTLE_MS = options.clickSettleMs ?? 140;
+  const SCROLL_DEADBAND_Y = options.scrollDeadbandY ?? 0.035;
   const CLICK_COOLDOWN_MS = options.cooldownMs ?? 350;
   const OPEN_REARM_FRAMES = options.openRearmFrames ?? 3;
   const MISSING_RESET_FRAMES = options.missingResetFrames ?? 5;
 
-  if (options.quad) {
-    setLockedScreenQuad(options.quad);
-  }
-
-  let candidateQuad = null;
-  let quadLockSamples = 0;
-
-  let smoothCamCursor = null;
-  let latchedTabletPt = null;
-
-  let armed = true;
-  let firedThisCycle = false;
-  let fistCandidateSinceMs = 0;
+  let smoothCursor = null;
+  let fistAnchor = null;
+  let lastScrollY = null;
+  let fistStartMs = 0;
   let lastClickMs = -9999;
 
+  let armed = true;
+  let mode = "hover"; // "hover" | "fist_pending" | "scroll" | "clicked"
   let openStreak = 0;
-  let closedStreak = 0;
   let missingStreak = 0;
 
-  const drawQuad = (quad, color, dashed = false) => {
-    if (!ctx || !canvasEl || !quad || quad.length !== 4) return;
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 3;
-    if (dashed) ctx.setLineDash([8, 6]);
-    ctx.beginPath();
-    ctx.moveTo(quad[0].x * canvasEl.width, quad[0].y * canvasEl.height);
-    for (let i = 1; i < 4; i++) {
-      ctx.lineTo(quad[i].x * canvasEl.width, quad[i].y * canvasEl.height);
-    }
-    ctx.closePath();
-    ctx.stroke();
-    ctx.restore();
+  const resetCycle = () => {
+    armed = true;
+    mode = "hover";
+    fistAnchor = null;
+    lastScrollY = null;
+    fistStartMs = 0;
   };
 
   const loop = (now) => {
@@ -188,102 +151,86 @@ export async function startHandTracking(videoEl, canvasEl, onFrame, options = {}
         ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
       }
 
-      // Auto-detect blue screen quad while calibrating (before hand occludes it)
-      if (!lockedQuad && autoCalibrateQuad && !lm) {
-        const detected = detectBlueScreenQuad(videoEl);
-        if (detected) {
-          candidateQuad = smoothQuad(candidateQuad, detected, 0.35);
-          quadLockSamples += 1;
-          if (quadLockSamples >= 12) {
-            setLockedScreenQuad(candidateQuad);
-          }
-        }
-      }
-
       if (lm && lm.length >= 21) {
         missingStreak = 0;
 
         const rawCursor = getPalmCursor(lm);
-        smoothCamCursor = smoothCamCursor
+        smoothCursor = smoothCursor
           ? {
-              x: smoothCamCursor.x * 0.65 + rawCursor.x * 0.35,
-              y: smoothCamCursor.y * 0.65 + rawCursor.y * 0.35,
+              x: clamp01(smoothCursor.x * 0.65 + rawCursor.x * 0.35),
+              y: clamp01(smoothCursor.y * 0.65 + rawCursor.y * 0.35),
             }
           : rawCursor;
-
-        const insideScreen = lockedQuad ? isPointInQuad(smoothCamCursor, lockedQuad) : true;
-        const mapped = lockedHomography
-          ? applyHomography(lockedHomography, smoothCamCursor)
-          : smoothCamCursor;
-
-        const tabletPt = mapped
-          ? { x: clamp01(mapped.x), y: clamp01(mapped.y) }
-          : { x: clamp01(smoothCamCursor.x), y: clamp01(smoothCamCursor.y) };
 
         const openPalm = isOpenPalm(lm);
         const closedFist = isClosedFist(lm);
 
+        let clickEvent = false;
+        let scrollDeltaY = 0;
+        let outX = smoothCursor.x;
+        let outY = smoothCursor.y;
+
         if (openPalm) {
           openStreak += 1;
-          closedStreak = 0;
-          fistCandidateSinceMs = 0;
-
           if (openStreak >= OPEN_REARM_FRAMES) {
-            armed = true;
-            firedThisCycle = false;
-            latchedTabletPt = null;
+            resetCycle();
           }
-        } else if (closedFist) {
-          closedStreak += 1;
-          openStreak = 0;
-          if (fistCandidateSinceMs === 0) fistCandidateSinceMs = now;
+          mode = armed ? "hover" : "idle";
         } else {
           openStreak = 0;
-          closedStreak = 0;
-          fistCandidateSinceMs = 0;
+
+          if (closedFist) {
+            if (!fistAnchor) {
+              fistAnchor = { ...smoothCursor };
+              lastScrollY = smoothCursor.y;
+              fistStartMs = now;
+              if (armed) mode = "fist_pending";
+            } else {
+              const movedY = Math.abs(smoothCursor.y - fistAnchor.y);
+
+              if (mode === "scroll" || movedY >= SCROLL_DEADBAND_Y) {
+                mode = "scroll";
+                scrollDeltaY = smoothCursor.y - lastScrollY;
+                lastScrollY = smoothCursor.y;
+                outX = fistAnchor.x;
+                outY = smoothCursor.y;
+              } else if (
+                armed &&
+                mode === "fist_pending" &&
+                now - fistStartMs >= CLICK_SETTLE_MS &&
+                now - lastClickMs >= CLICK_COOLDOWN_MS
+              ) {
+                clickEvent = true;
+                lastClickMs = now;
+                armed = false;
+                mode = "clicked";
+                outX = fistAnchor.x;
+                outY = fistAnchor.y;
+              } else if (!armed && mode !== "scroll") {
+                mode = "clicked";
+                outX = fistAnchor.x;
+                outY = fistAnchor.y;
+              }
+            }
+          } else {
+            fistAnchor = null;
+            lastScrollY = null;
+            fistStartMs = 0;
+            mode = armed ? "hover" : "idle";
+          }
         }
-
-        let clickEvent = false;
-        let gesture = !insideScreen
-          ? "outside"
-          : openPalm
-            ? "hover"
-            : closedFist
-              ? "fist"
-              : "idle";
-
-        if (
-          insideScreen &&
-          closedFist &&
-          armed &&
-          !firedThisCycle &&
-          now - lastClickMs >= CLICK_COOLDOWN_MS &&
-          now - fistCandidateSinceMs >= FIST_CONFIRM_MS
-        ) {
-          latchedTabletPt = { ...tabletPt };
-          clickEvent = true;
-          firedThisCycle = true;
-          armed = false;
-          lastClickMs = now;
-          gesture = "click";
-        } else if (firedThisCycle && closedFist) {
-          gesture = "latched";
-        }
-
-        const out = firedThisCycle && latchedTabletPt ? latchedTabletPt : tabletPt;
 
         if (ctx && canvasEl) {
-          if (lockedQuad) drawQuad(lockedQuad, "#22c55e", false);
-          else if (candidateQuad) drawQuad(candidateQuad, "#38bdf8", true);
-
           ctx.fillStyle =
-            gesture === "click"
+            clickEvent
               ? "#facc15"
-              : firedThisCycle
-                ? "#22c55e"
-                : openPalm
-                  ? "#38bdf8"
-                  : "#94a3b8";
+              : mode === "scroll"
+                ? "#a855f7"
+                : mode === "clicked"
+                  ? "#22c55e"
+                  : openPalm
+                    ? "#38bdf8"
+                    : "#94a3b8";
           for (const pt of lm) {
             ctx.beginPath();
             ctx.arc(pt.x * canvasEl.width, pt.y * canvasEl.height, 4, 0, Math.PI * 2);
@@ -293,53 +240,34 @@ export async function startHandTracking(videoEl, canvasEl, onFrame, options = {}
 
         onFrame?.({
           detected: true,
-          calibrated: Boolean(lockedQuad),
-          insideScreen,
           armed,
           pointing: openPalm,
           pinch: closedFist,
-          gesture,
+          gesture: clickEvent ? "click" : mode,
           clickEvent,
-          space: lockedHomography ? "tablet" : "camera",
+          scrollDeltaY,
+          space: "touchpad",
           delegate: activeDelegate,
-          x: out.x,
-          y: out.y,
-          camX: smoothCamCursor.x,
-          camY: smoothCamCursor.y,
+          x: outX,
+          y: outY,
         });
       } else {
         missingStreak += 1;
-        openStreak = 0;
-        closedStreak = 0;
-        fistCandidateSinceMs = 0;
-
         if (missingStreak >= MISSING_RESET_FRAMES) {
-          armed = true;
-          firedThisCycle = false;
-          latchedTabletPt = null;
-          smoothCamCursor = null;
+          resetCycle();
         }
-
-        if (ctx && canvasEl) {
-          if (lockedQuad) drawQuad(lockedQuad, "#22c55e", false);
-          else if (candidateQuad) drawQuad(candidateQuad, "#38bdf8", true);
-        }
-
         onFrame?.({
           detected: false,
-          calibrated: Boolean(lockedQuad),
-          insideScreen: false,
           armed,
           pointing: false,
           pinch: false,
           gesture: "none",
           clickEvent: false,
-          space: lockedHomography ? "tablet" : "camera",
+          scrollDeltaY: 0,
+          space: "touchpad",
           delegate: activeDelegate,
           x: null,
           y: null,
-          camX: null,
-          camY: null,
         });
       }
     }
