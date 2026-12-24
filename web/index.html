@@ -13,7 +13,7 @@
       --accent: #3b82f6;
       --danger: #ef4444;
     }
-    * { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; }
     body {
       margin: 0;
       font-family: system-ui, -apple-system, sans-serif;
@@ -39,23 +39,6 @@
     }
     button { background: var(--accent); border: none; font-weight: 600; cursor: pointer; }
     button.secondary { background: #2c3340; }
-    #calOverlay {
-      display: none;
-      position: fixed;
-      inset: 0;
-      background: #ff0000;
-      z-index: 999;
-    }
-    .bracket {
-      position: fixed;
-      width: 64px;
-      height: 64px;
-      border: 8px solid #ffffff;
-    }
-    .tl { top: 24px; left: 24px; border-right: 0; border-bottom: 0; }
-    .tr { top: 24px; right: 24px; border-left: 0; border-bottom: 0; }
-    .br { bottom: 24px; right: 24px; border-left: 0; border-top: 0; }
-    .bl { bottom: 24px; left: 24px; border-right: 0; border-top: 0; }
     video, canvas.preview {
       width: 100%;
       max-height: 360px;
@@ -96,10 +79,9 @@
   </div>
 
   <div class="card" id="senderPanel">
-    <h2>Sender Camera &amp; Calibration</h2>
+    <h2>Sender Camera (Touchpad Mode)</h2>
     <div class="row">
       <button id="startCamBtn" class="secondary">Start Rear Camera</button>
-      <button id="autoCalBtn">Auto-Calibrate Quad</button>
     </div>
     <video id="video" playsinline autoplay muted></video>
     <canvas id="previewCanvas" class="preview"></canvas>
@@ -107,30 +89,18 @@
   </div>
 
   <div class="card" id="tabletPanel">
-    <h2>Tablet Calibration &amp; Bridge</h2>
+    <h2>Tablet Receiver &amp; Bridge</h2>
     <div class="row">
-      <button id="calGateBtn">Show Red Calibration Frame</button>
       <input id="bridgeToken" placeholder="Local companion token" />
     </div>
     <p id="tabletReadout" class="muted">Receiver: waiting for pointer stream</p>
     <p class="muted">Security: Only pair with your own phone; local bridge binds to 127.0.0.1.</p>
   </div>
 
-  <div id="calOverlay">
-    <div class="bracket tl"></div>
-    <div class="bracket tr"></div>
-    <div class="bracket br"></div>
-    <div class="bracket bl"></div>
-    <button id="exitCalBtn" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#000">
-      Exit Calibration
-    </button>
-  </div>
-
   <div id="remoteCursor"></div>
 
   <script type="module">
-    import { sortCorners, computeHomography, applyHomography } from "./math.js";
-    import { startHandTracking, stopHandTracking } from "./tracker.js";
+    import { startHandTracking, stopHandTracking } from "./tracker.js?v=3";
     import { ProjTouchRTC } from "./rtc.js?v=2";
 
     const roleEl = document.getElementById("role");
@@ -140,18 +110,16 @@
     const diagEl = document.getElementById("diagLog");
     const trackerReadoutEl = document.getElementById("trackerReadout");
     const tabletReadoutEl = document.getElementById("tabletReadout");
-    const calOverlay = document.getElementById("calOverlay");
     const remoteCursor = document.getElementById("remoteCursor");
     const video = document.getElementById("video");
     const previewCanvas = document.getElementById("previewCanvas");
-    const ctx = previewCanvas.getContext("2d", { willReadFrequently: true });
 
-    let homography = null;
     let signalingSocket = null;
     let rtc = null;
     let roomCode = "";
     let lastSentMs = 0;
     let tabletClicks = 0;
+    let tabletScrollAccum = 0;
     let clickFlashTimer = null;
 
     let rtcState = "rtc:new";
@@ -215,6 +183,19 @@
       }
     }
 
+    async function forwardScrollToLocalBridge(x, y, deltaY) {
+      const token = document.getElementById("bridgeToken").value.trim();
+      try {
+        await fetch("http://127.0.0.1:8765/scroll", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ x, y, deltaY, token }),
+        });
+      } catch {
+        // Optional bridge scroll endpoint
+      }
+    }
+
     function handleTabletPointer(msg) {
       if (msg.type !== "pointer" || roleEl.value !== "tablet") return;
 
@@ -223,19 +204,23 @@
         return;
       }
 
-      let nx = msg.x;
-      let ny = msg.y;
-      if (msg.space === "cal" && video.videoWidth && video.videoHeight) {
-        nx = msg.x / video.videoWidth;
-        ny = msg.y / video.videoHeight;
-      }
-
-      const clampedX = Math.max(0, Math.min(1, nx));
-      const clampedY = Math.max(0, Math.min(1, ny));
+      const clampedX = Math.max(0, Math.min(1, msg.x));
+      const clampedY = Math.max(0, Math.min(1, msg.y));
 
       remoteCursor.style.display = "block";
       remoteCursor.style.left = `${clampedX * window.innerWidth}px`;
       remoteCursor.style.top = `${clampedY * window.innerHeight}px`;
+
+      const deltaY = Number(msg.scrollDeltaY || 0);
+      if (Math.abs(deltaY) > 0.002) {
+        tabletScrollAccum += deltaY;
+        remoteCursor.style.borderColor = "#a855f7";
+        clearTimeout(clickFlashTimer);
+        clickFlashTimer = setTimeout(() => {
+          remoteCursor.style.borderColor = "#38bdf8";
+        }, 180);
+        forwardScrollToLocalBridge(clampedX, clampedY, deltaY);
+      }
 
       if (msg.clickEvent) {
         tabletClicks += 1;
@@ -249,7 +234,7 @@
 
       tabletReadoutEl.textContent =
         `Receiver: (${clampedX.toFixed(3)}, ${clampedY.toFixed(3)}) | ` +
-        `gesture=${msg.gesture ?? "none"} | clicks=${tabletClicks}`;
+        `gesture=${msg.gesture ?? "none"} | clicks=${tabletClicks} | scroll=${tabletScrollAccum.toFixed(2)}`;
     }
 
     document.getElementById("connectBtn").addEventListener("click", () => {
@@ -309,7 +294,6 @@
         }
         pushDiag(`rx ${msg.type ?? "msg"}`);
         if (msg.type === "joined" && roleEl.value === "sender") {
-          // Small delay lets the tablet finish joining room JJ1234 before the offer arrives
           setTimeout(() => {
             rtc?.startOffer();
           }, 400);
@@ -336,6 +320,7 @@
     async function launchTracker() {
       trackerReadoutEl.textContent = "Tracker: loading HandLandmarker...";
       let clickCount = 0;
+      let scrollAccum = 0;
       let lastGesture = "none";
       let clickFlashUntilMs = 0;
 
@@ -355,6 +340,7 @@
               space: "none",
               gesture: "none",
               clickEvent: false,
+              scrollDeltaY: 0,
               t: Date.now(),
             });
             return;
@@ -364,35 +350,26 @@
             clickCount += 1;
             clickFlashUntilMs = now + 400;
           }
+          const deltaY = Number(frame.scrollDeltaY || 0);
+          if (Math.abs(deltaY) > 0.002) {
+            scrollAccum += deltaY;
+          }
           if (frame.gesture) {
             lastGesture = frame.gesture;
           }
 
-          let outX = frame.x;
-          let outY = frame.y;
-          let space = "norm";
-
-          if (homography && video.videoWidth && video.videoHeight) {
-            const mapped = applyHomography(
-              homography,
-              frame.x * video.videoWidth,
-              frame.y * video.videoHeight
-            );
-            outX = mapped.x;
-            outY = mapped.y;
-            space = "cal";
-          }
-
+          const outX = frame.x;
+          const outY = frame.y;
+          const space = frame.space ?? "touchpad";
           const displayGesture = now < clickFlashUntilMs ? "click!" : lastGesture;
           const delegate = frame.delegate ?? "cpu";
 
           trackerReadoutEl.textContent =
             `Tracker (${delegate}/${space}): x=${outX.toFixed(3)} y=${outY.toFixed(3)} | ` +
-            `gesture=${displayGesture} | clicks=${clickCount} | dZ=${Number(frame.minDeltaZ || 0).toFixed(3)} ` +
-            `loom=${Number(frame.peakLoom || 0).toFixed(2)} drift=${Number(frame.maxDrift || 0).toFixed(2)} ` +
-            `err=${frame.cancelReason || "none"}`;
+            `gesture=${displayGesture} | clicks=${clickCount} | scroll=${scrollAccum.toFixed(2)} | ` +
+            `armed=${frame.armed ? "yes" : "no"}`;
 
-          if (frame.clickEvent || now - lastSentMs >= 33) {
+          if (frame.clickEvent || Math.abs(deltaY) > 0.002 || now - lastSentMs >= 33) {
             lastSentMs = now;
             sendPointerWithFallback({
               type: "pointer",
@@ -401,6 +378,7 @@
               space,
               gesture: frame.gesture,
               clickEvent: Boolean(frame.clickEvent),
+              scrollDeltaY: deltaY,
               t: Date.now(),
             });
           }
@@ -426,39 +404,6 @@
       } else {
         video.addEventListener("loadeddata", launchTracker, { once: true });
       }
-    });
-
-    document.getElementById("calGateBtn").addEventListener("click", () => {
-      const ok = confirm("Is the projection surface flat and unobstructed?");
-      if (!ok) {
-        statusEl.textContent = "Status: Calibration aborted (surface not confirmed flat)";
-        return;
-      }
-      calOverlay.style.display = "block";
-    });
-
-    document.getElementById("exitCalBtn").addEventListener("click", () => {
-      calOverlay.style.display = "none";
-    });
-
-    document.getElementById("autoCalBtn").addEventListener("click", () => {
-      if (!video.videoWidth) return alert("Start the rear camera first.");
-      previewCanvas.width = video.videoWidth;
-      previewCanvas.height = video.videoHeight;
-      ctx.drawImage(video, 0, 0);
-      const img = ctx.getImageData(0, 0, previewCanvas.width, previewCanvas.height);
-
-      // Placeholder corner extraction hook; replace with averaged red-quad detector
-      const sampleCorners = [
-        { x: 0, y: 0 },
-        { x: img.width, y: 0 },
-        { x: img.width, y: img.height },
-        { x: 0, y: img.height },
-      ];
-      const sorted = sortCorners(sampleCorners);
-      homography = computeHomography(sorted);
-      const testPt = applyHomography(homography, img.width * 0.5, img.height * 0.5);
-      statusEl.textContent = `Status: Homography ready (center=${testPt.x.toFixed(2)}, ${testPt.y.toFixed(2)})`;
     });
 
     window.addEventListener("beforeunload", () => {
