@@ -10,6 +10,7 @@ const MODEL_URL =
 
 const MIN_PALM_SCALE = 0.085;
 const PERSIST_FRAMES = 3;
+const SCROLL_DIR_HOLD_FRAMES = 4;
 
 // Tune 0.52–0.65 to make clicking earlier or later
 const EARLY_CURL_THRESHOLD = 0.56;
@@ -31,9 +32,10 @@ function fingerCurl(wrist, mcp, tip) {
   return Math.max(0, Math.min(1, (2.0 - ratio) / 1.05));
 }
 
-function analyzeHand(lm) {
+function analyzeHand(lm, lockedScrollDir) {
   const wrist = lm[0];
   const indexMcp = lm[5];
+  const indexPip = lm[6];
   const indexTip = lm[8];
   const middleMcp = lm[9];
   const middleTip = lm[12];
@@ -53,29 +55,39 @@ function analyzeHand(lm) {
   const ringCurl = fingerCurl(wrist, ringMcp, ringTip);
   const pinkyCurl = fingerCurl(wrist, pinkyMcp, pinkyTip);
 
-  const allCurls = [indexCurl, middleCurl, ringCurl, pinkyCurl];
-  const curledCount = allCurls.filter((c) => c >= EARLY_CURL_THRESHOLD).length;
-  const avgCurl = allCurls.reduce((a, b) => a + b, 0) / allCurls.length;
+  const curls = [indexCurl, middleCurl, ringCurl, pinkyCurl];
+  const curledCount = curls.filter((c) => c >= EARLY_CURL_THRESHOLD).length;
+  const avgCurl = curls.reduce((a, b) => a + b, 0) / curls.length;
 
-  const indexExtended = indexCurl < 0.38;
+  const indexExtended = indexCurl < 0.42;
   const othersCurled =
-    middleCurl >= EARLY_CURL_THRESHOLD &&
-    ringCurl >= EARLY_CURL_THRESHOLD &&
-    pinkyCurl >= EARLY_CURL_THRESHOLD;
+    middleCurl >= EARLY_CURL_THRESHOLD - 0.04 &&
+    ringCurl >= EARLY_CURL_THRESHOLD - 0.04 &&
+    pinkyCurl >= EARLY_CURL_THRESHOLD - 0.04;
+
+  // Normalize vertical offset by palmScale so distance from camera doesn't skew it
+  const tipVsMcpY = (indexTip.y - indexMcp.y) / palmScale;
+  const tipVsPipY = (indexTip.y - indexPip.y) / palmScale;
+  const tipVsWristY = (indexTip.y - wrist.y) / palmScale;
+  const combinedPitch = tipVsMcpY * 0.5 + tipVsPipY * 0.3 + tipVsWristY * 0.2;
+
+  // Hysteresis: require a stronger swing to flip an already-active scroll direction
+  const upThreshold = lockedScrollDir === -1 ? -0.18 : -0.34;
+  const downThreshold = lockedScrollDir === 1 ? 0.18 : 0.34;
 
   let gesture = "open";
-  let scrollDir = 0; // -1 = up, +1 = down, 0 = none
+  let rawScrollDir = 0;
 
   if (indexExtended && othersCurled) {
-    const dy = indexTip.y - indexMcp.y;
-    if (dy < -0.05) {
+    if (combinedPitch <= upThreshold) {
       gesture = "point_up";
-      scrollDir = -1;
-    } else if (dy > 0.05) {
+      rawScrollDir = -1;
+    } else if (combinedPitch >= downThreshold) {
       gesture = "point_down";
-      scrollDir = 1;
+      rawScrollDir = 1;
     } else {
       gesture = "point";
+      rawScrollDir = 0;
     }
   } else if (
     curledCount >= MIN_CURLED_FINGERS_FOR_FIST ||
@@ -92,7 +104,8 @@ function analyzeHand(lm) {
     avgCurl,
     curledCount,
     gesture,
-    scrollDir,
+    rawScrollDir,
+    combinedPitch,
     x: cx,
     y: cy,
   };
@@ -124,7 +137,7 @@ function drawPreview(canvas, video, lm, stateText) {
 
   if (stateText) {
     ctx.fillStyle = "rgba(15, 18, 23, 0.78)";
-    ctx.fillRect(10, 10, 290, 28);
+    ctx.fillRect(10, 10, 320, 28);
     ctx.fillStyle = "#f3f5f8";
     ctx.font = "13px system-ui, sans-serif";
     ctx.fillText(stateText, 18, 29);
@@ -159,6 +172,10 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
   let armed = true;
   let lastVideoTime = -1;
 
+  let lockedScrollDir = 0;
+  let candidateDir = 0;
+  let candidateCount = 0;
+
   const tick = () => {
     if (!running) return;
 
@@ -178,6 +195,9 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
         smoothX = null;
         smoothY = null;
         prevGesture = "open";
+        lockedScrollDir = 0;
+        candidateDir = 0;
+        candidateCount = 0;
         drawPreview(previewCanvas, videoEl, null, "No hand");
         onFrame({
           detected: false,
@@ -190,10 +210,13 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
           scrollDeltaY: 0,
         });
       } else {
-        const m = analyzeHand(lm);
+        const m = analyzeHand(lm, lockedScrollDir);
 
         if (m.palmScale < MIN_PALM_SCALE) {
           seenFrames = 0;
+          lockedScrollDir = 0;
+          candidateDir = 0;
+          candidateCount = 0;
           drawPreview(previewCanvas, videoEl, lm, "Background hand ignored");
           onFrame({
             detected: false,
@@ -218,7 +241,27 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
               armed = true;
             }
 
-            // Only a fist triggers a click—pointing up/down never clicks
+            // Debounce pointing direction so it doesn't randomly flip up/down
+            if (m.rawScrollDir === candidateDir) {
+              candidateCount += 1;
+            } else {
+              candidateDir = m.rawScrollDir;
+              candidateCount = 1;
+            }
+
+            if (m.gesture !== "point_up" && m.gesture !== "point_down") {
+              lockedScrollDir = 0;
+            } else if (candidateCount >= SCROLL_DIR_HOLD_FRAMES) {
+              lockedScrollDir = candidateDir;
+            }
+
+            const effectiveGesture =
+              lockedScrollDir === -1
+                ? "point_up"
+                : lockedScrollDir === 1
+                  ? "point_down"
+                  : m.gesture;
+
             const clickEvent =
               m.gesture === "fist" && prevGesture !== "fist" && armed;
             if (clickEvent) {
@@ -231,14 +274,14 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
               previewCanvas,
               videoEl,
               lm,
-              `${m.gesture} curl=${m.avgCurl.toFixed(2)} fingers=${m.curledCount}`
+              `${effectiveGesture} pitch=${m.combinedPitch.toFixed(2)}`
             );
 
             onFrame({
               detected: true,
               armed,
-              gesture: m.gesture,
-              scrollDir: m.scrollDir,
+              gesture: effectiveGesture,
+              scrollDir: lockedScrollDir,
               x: smoothX,
               y: smoothY,
               curlScore: m.avgCurl,
