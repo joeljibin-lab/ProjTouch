@@ -117,8 +117,7 @@
     import { startHandTracking, stopHandTracking } from "./tracker.js?v=4";
     import { ProjTouchRTC } from "./rtc.js?v=2";
 
-    const YOUTUBE_LAUNCH_URL =
-      "intent://www.youtube.com/#Intent;scheme=https;package=com.google.android.youtube;end";
+    const YOUTUBE_LAUNCH_URL = `projtouch://pair?code=${encodeURIComponent(roomCode)}`;
 
     const roleEl = document.getElementById("role");
     const codeEl = document.getElementById("code");
