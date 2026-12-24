@@ -5,48 +5,40 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ProjTouch</title>
   <style>
-    :root {
-      --bg: #111318;
-      --panel: #1b1f27;
-      --text: #f3f5f8;
-      --muted: #9aa3b2;
-      --accent: #3b82f6;
-      --danger: #ef4444;
-    }
     *, *::before, *::after { box-sizing: border-box; }
     body {
       margin: 0;
       font-family: system-ui, -apple-system, sans-serif;
-      background: var(--bg);
-      color: var(--text);
+      background: #111318;
+      color: #f3f5f8;
       padding: 16px;
     }
     .card {
       max-width: 720px;
       margin: 0 auto 16px;
-      background: var(--panel);
-      border-radius: 12px;
-      padding: 16px;
+      background: #1b1f27;
+      border-radius: 14px;
+      padding: 18px;
     }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     input, button, select {
       font: inherit;
       padding: 10px 12px;
-      border-radius: 8px;
+      border-radius: 10px;
       border: 1px solid #323946;
       background: #111318;
-      color: var(--text);
+      color: #f3f5f8;
     }
-    button { background: var(--accent); border: none; font-weight: 600; cursor: pointer; }
+    button { background: #3b82f6; border: none; font-weight: 600; cursor: pointer; }
     button.secondary { background: #2c3340; }
     video, canvas.preview {
       width: 100%;
       max-height: 360px;
-      border-radius: 8px;
+      border-radius: 10px;
       background: #000;
       margin-top: 12px;
     }
-    .muted { color: var(--muted); font-size: 0.9rem; }
+    .muted { color: #9aa3b2; font-size: 0.92rem; }
     #remoteCursor {
       display: none;
       position: fixed;
@@ -57,86 +49,91 @@
       transform: translate(-50%, -50%);
       pointer-events: none;
       z-index: 1001;
-      transition: border-color 80ms linear;
     }
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>ProjTouch</h1>
-    <p class="muted">Enter a 6-character pairing code, choose your role, and connect.</p>
+    <h1 style="margin:0 0 6px">ProjTouch</h1>
+    <p class="muted" style="margin:0 0 12px">Share the pairing code between your phone and tablet to connect.</p>
     <div class="row">
       <select id="role">
-        <option value="sender">Phone (Camera Sender)</option>
-        <option value="tablet">Tablet (Display + Receiver)</option>
+        <option value="sender">Phone (Camera)</option>
+        <option value="tablet">Tablet (Display)</option>
       </select>
-      <input id="code" maxlength="6" placeholder="PAIR CODE" style="text-transform:uppercase;width:130px" />
-      <input id="signalUrl" value="wss://projtouch.onrender.com" style="flex:1;min-width:220px" />
-      <button id="connectBtn">Connect</button>
+      <input id="code" maxlength="6" style="text-transform:uppercase;width:120px;letter-spacing:2px;font-weight:700" />
+      <button id="newCodeBtn" class="secondary" type="button">New Code</button>
+      <input id="signalUrl" value="wss://projtouch.onrender.com" style="flex:1;min-width:200px" />
+      <button id="connectBtn" type="button">Connect</button>
     </div>
-    <p id="status" class="muted">Status: Disconnected</p>
-    <p id="diagLog" class="muted" style="font-family:monospace;font-size:0.8rem;word-break:break-all">Diag: none</p>
+    <p id="status" class="muted">Disconnected</p>
   </div>
 
   <div class="card" id="senderPanel">
-    <h2>Sender Camera (Touchpad Mode)</h2>
-    <div class="row">
-      <button id="startCamBtn" class="secondary">Start Rear Camera</button>
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Camera Touchpad</h2>
+      <button id="pauseBtn" class="secondary" type="button">Pause During Video</button>
     </div>
     <video id="video" playsinline autoplay muted></video>
     <canvas id="previewCanvas" class="preview"></canvas>
-    <p id="trackerReadout" class="muted">Tracker: idle</p>
+    <p id="trackerReadout" class="muted">Waiting to start rear camera…</p>
   </div>
 
-  <div class="card" id="tabletPanel">
-    <h2>Tablet Receiver &amp; Bridge</h2>
-    <div class="row">
-      <input id="bridgeToken" placeholder="Local companion token" />
-    </div>
-    <p id="tabletReadout" class="muted">Receiver: waiting for pointer stream</p>
-    <p class="muted">Security: Only pair with your own phone; local bridge binds to 127.0.0.1.</p>
+  <div class="card" id="tabletPanel" style="display:none">
+    <h2 style="margin:0 0 8px">Tablet Companion</h2>
+    <p id="tabletReadout" class="muted">Waiting for your phone to connect…</p>
+    <button id="openAppBtn" class="secondary" type="button" style="display:none">Open Companion App</button>
   </div>
 
   <div id="remoteCursor"></div>
 
   <script type="module">
-    import { startHandTracking, stopHandTracking } from "./tracker.js?v=3";
+    import { startHandTracking, stopHandTracking } from "./tracker.js?v=4";
     import { ProjTouchRTC } from "./rtc.js?v=2";
 
     const roleEl = document.getElementById("role");
+    const codeEl = document.getElementById("code");
+    const statusEl = document.getElementById("status");
     const senderPanel = document.getElementById("senderPanel");
     const tabletPanel = document.getElementById("tabletPanel");
-    const statusEl = document.getElementById("status");
-    const diagEl = document.getElementById("diagLog");
     const trackerReadoutEl = document.getElementById("trackerReadout");
     const tabletReadoutEl = document.getElementById("tabletReadout");
+    const openAppBtn = document.getElementById("openAppBtn");
+    const pauseBtn = document.getElementById("pauseBtn");
     const remoteCursor = document.getElementById("remoteCursor");
     const video = document.getElementById("video");
     const previewCanvas = document.getElementById("previewCanvas");
 
+    const CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    function randomCode() {
+      return Array.from({ length: 6 }, () => CHARS[Math.floor(Math.random() * CHARS.length)]).join("");
+    }
+    codeEl.value = randomCode();
+    document.getElementById("newCodeBtn").addEventListener("click", () => {
+      codeEl.value = randomCode();
+    });
+
     let signalingSocket = null;
     let rtc = null;
     let roomCode = "";
+    let trackerCtrl = null;
+    let cameraStarted = false;
+    let appLaunched = false;
     let lastSentMs = 0;
-    let tabletClicks = 0;
-    let tabletScrollAccum = 0;
     let clickFlashTimer = null;
 
-    let rtcState = "rtc:new";
-    let camState = "";
-    let sigCounts = { join: 0, peerJoined: 0, sdp: 0, ice: 0, pointer: 0 };
-
-    function pushDiag(entry) {
-      diagEl.textContent =
-        `Diag: j=${sigCounts.join} pj=${sigCounts.peerJoined} sdp=${sigCounts.sdp} ` +
-        `ice=${sigCounts.ice} ptr=${sigCounts.pointer} | ${entry}`;
+    function deepLinkUrl(code) {
+      return `projtouch://pair?code=${encodeURIComponent(code)}`;
     }
 
-    function renderStatus() {
-      const base = roomCode ? `Room ${roomCode}` : "Disconnected";
-      const parts = [base, rtcState];
-      if (camState) parts.push(camState);
-      statusEl.textContent = `Status: ${parts.join(" | ")}`;
+    function launchCompanionApp(code) {
+      const url = deepLinkUrl(code);
+      openAppBtn.style.display = "inline-block";
+      openAppBtn.onclick = () => { window.location.href = url; };
+      if (!appLaunched) {
+        appLaunched = true;
+        window.location.href = url;
+      }
     }
 
     function syncRolePanels() {
@@ -145,265 +142,140 @@
       tabletPanel.style.display = isSender ? "none" : "block";
       if (!isSender) {
         stopHandTracking();
+        cameraStarted = false;
       } else {
         remoteCursor.style.display = "none";
       }
     }
     roleEl.addEventListener("change", syncRolePanels);
-    syncRolePanels();
 
-    function sendSignal(payload) {
-      if (signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
-        signalingSocket.send(
-          JSON.stringify({ code: roomCode, role: roleEl.value, ...payload })
-        );
-      }
-    }
-
-    function sendPointerWithFallback(payload) {
-      const dcOpen = rtc?.channel?.readyState === "open";
-      const sentOverRtc = dcOpen ? rtc.sendPointer(payload) : false;
-      if (!sentOverRtc && signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
-        signalingSocket.send(
-          JSON.stringify({ code: roomCode, role: roleEl.value, ...payload })
-        );
-      }
-    }
-
-    async function forwardTapToLocalBridge(x, y) {
-      const token = document.getElementById("bridgeToken").value.trim();
+    async function startRearCameraOnce() {
+      if (cameraStarted || roleEl.value !== "sender") return;
+      cameraStarted = true;
+      trackerReadoutEl.textContent = "Starting rear camera…";
       try {
-        await fetch("http://127.0.0.1:8765/tap", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ x, y, token }),
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false,
         });
-      } catch {
-        // Companion bridge not running yet during browser smoke test
-      }
-    }
-
-    async function forwardScrollToLocalBridge(x, y, deltaY) {
-      const token = document.getElementById("bridgeToken").value.trim();
-      try {
-        await fetch("http://127.0.0.1:8765/scroll", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ x, y, deltaY, token }),
-        });
-      } catch {
-        // Optional bridge scroll endpoint
-      }
-    }
-
-    function handleTabletPointer(msg) {
-      if (msg.type !== "pointer" || roleEl.value !== "tablet") return;
-
-      if (typeof msg.x !== "number" || typeof msg.y !== "number") {
-        remoteCursor.style.display = "none";
-        return;
-      }
-
-      const clampedX = Math.max(0, Math.min(1, msg.x));
-      const clampedY = Math.max(0, Math.min(1, msg.y));
-
-      remoteCursor.style.display = "block";
-      remoteCursor.style.left = `${clampedX * window.innerWidth}px`;
-      remoteCursor.style.top = `${clampedY * window.innerHeight}px`;
-
-      const deltaY = Number(msg.scrollDeltaY || 0);
-      if (Math.abs(deltaY) > 0.002) {
-        tabletScrollAccum += deltaY;
-        remoteCursor.style.borderColor = "#a855f7";
-        clearTimeout(clickFlashTimer);
-        clickFlashTimer = setTimeout(() => {
-          remoteCursor.style.borderColor = "#38bdf8";
-        }, 180);
-        forwardScrollToLocalBridge(clampedX, clampedY, deltaY);
-      }
-
-      if (msg.clickEvent) {
-        tabletClicks += 1;
-        remoteCursor.style.borderColor = "#22c55e";
-        clearTimeout(clickFlashTimer);
-        clickFlashTimer = setTimeout(() => {
-          remoteCursor.style.borderColor = "#38bdf8";
-        }, 350);
-        forwardTapToLocalBridge(clampedX, clampedY);
-      }
-
-      tabletReadoutEl.textContent =
-        `Receiver: (${clampedX.toFixed(3)}, ${clampedY.toFixed(3)}) | ` +
-        `gesture=${msg.gesture ?? "none"} | clicks=${tabletClicks} | scroll=${tabletScrollAccum.toFixed(2)}`;
-    }
-
-    document.getElementById("connectBtn").addEventListener("click", () => {
-      const code = document.getElementById("code").value.trim().toUpperCase();
-      const url = document.getElementById("signalUrl").value.trim();
-      if (!code) return alert("Enter a pairing code first.");
-
-      roomCode = code;
-      rtcState = "rtc:new";
-      sigCounts = { join: 0, peerJoined: 0, sdp: 0, ice: 0, pointer: 0 };
-      renderStatus();
-
-      rtc?.close();
-      rtc = new ProjTouchRTC({
-        role: roleEl.value,
-        onMessage: handleTabletPointer,
-        onStateChange: (state) => {
-          rtcState = state;
-          renderStatus();
-        },
-        onLog: (entry) => pushDiag(entry),
-      });
-      rtc.attachSignaling(sendSignal);
-
-      signalingSocket?.close();
-      signalingSocket = new WebSocket(url);
-
-      signalingSocket.onopen = () => {
-        signalingSocket.send(JSON.stringify({ type: "join", code, role: roleEl.value }));
-        pushDiag("tx join");
-        statusEl.textContent = `Status: Room ${code} | ${rtcState} (waiting for peer)`;
-      };
-
-      signalingSocket.onmessage = async (ev) => {
-        let msg;
-        try {
-          msg = JSON.parse(ev.data);
-        } catch {
-          return;
-        }
-        if (msg.type === "error") {
-          const detail = msg.message || msg.reason || msg.code || "server error";
-          pushDiag(`sig:error (${detail})`);
-          return;
-        }
-        if (msg.type === "joined") sigCounts.join += 1;
-        if (msg.type === "peer-joined" || msg.type === "peer-ready") {
-          sigCounts.peerJoined += 1;
-        }
-        if (msg.type === "sdp") sigCounts.sdp += 1;
-        if (msg.type === "ice") sigCounts.ice += 1;
-        if (msg.type === "pointer") {
-          sigCounts.pointer += 1;
-          pushDiag("rx ws pointer");
-          handleTabletPointer(msg);
-          return;
-        }
-        pushDiag(`rx ${msg.type ?? "msg"}`);
-        if (msg.type === "joined" && roleEl.value === "sender") {
-          setTimeout(() => {
-            rtc?.startOffer();
-          }, 400);
-        }
-
-        if (
-          (msg.type === "peer-ready" ||
-            msg.type === "peer-joined" ||
-            (msg.type === "joined" && Number(msg.peerCount) >= 2)) &&
-          roleEl.value === "sender"
-        ) {
-          await rtc.startOffer();
-          return;
-        }
-        await rtc.handleSignal(msg);
-      };
-
-      signalingSocket.onerror = () => {
-        pushDiag("ws:error");
-        statusEl.textContent = `Status: Room ${code} | Signaling connection error`;
-      };
-    });
-
-    async function launchTracker() {
-      trackerReadoutEl.textContent = "Tracker: loading HandLandmarker...";
-      let clickCount = 0;
-      let scrollAccum = 0;
-      let lastGesture = "none";
-      let clickFlashUntilMs = 0;
-
-      try {
-        await startHandTracking(video, previewCanvas, (frame) => {
+        video.srcObject = stream;
+        await video.play();
+        trackerCtrl = await startHandTracking(video, previewCanvas, (frame) => {
           const now = performance.now();
-
           if (!frame.detected) {
-            const delegate = frame.delegate ?? "cpu";
-            lastGesture = "none";
-            trackerReadoutEl.textContent =
-              `Tracker (${delegate}): no hand detected | gesture=${lastGesture} | clicks=${clickCount}`;
-            sendPointerWithFallback({
-              type: "pointer",
-              x: null,
-              y: null,
-              space: "none",
-              gesture: "none",
-              clickEvent: false,
-              scrollDeltaY: 0,
-              t: Date.now(),
-            });
+            trackerReadoutEl.textContent = `No hand detected | armed=${frame.armed ? "yes" : "no"}`;
+            sendPointer({ type: "pointer", x: null, y: null, gesture: "none", clickEvent: false, scrollDeltaY: 0, t: Date.now() });
             return;
           }
-
-          if (frame.clickEvent) {
-            clickCount += 1;
-            clickFlashUntilMs = now + 400;
-          }
-          const deltaY = Number(frame.scrollDeltaY || 0);
-          if (Math.abs(deltaY) > 0.002) {
-            scrollAccum += deltaY;
-          }
-          if (frame.gesture) {
-            lastGesture = frame.gesture;
-          }
-
-          const outX = frame.x;
-          const outY = frame.y;
-          const space = frame.space ?? "touchpad";
-          const displayGesture = now < clickFlashUntilMs ? "click!" : lastGesture;
-          const delegate = frame.delegate ?? "cpu";
-
           trackerReadoutEl.textContent =
-            `Tracker (${delegate}/${space}): x=${outX.toFixed(3)} y=${outY.toFixed(3)} | ` +
-            `gesture=${displayGesture} | clicks=${clickCount} | scroll=${scrollAccum.toFixed(2)} | ` +
-            `armed=${frame.armed ? "yes" : "no"}`;
-
-          if (frame.clickEvent || Math.abs(deltaY) > 0.002 || now - lastSentMs >= 33) {
+            `Hand detected (${frame.delegate ?? "auto"}) | gesture=${frame.gesture} | ` +
+            `pos=(${frame.x.toFixed(2)}, ${frame.y.toFixed(2)}) | armed=${frame.armed ? "yes" : "no"}`;
+          if (frame.clickEvent || Math.abs(frame.scrollDeltaY || 0) > 0.002 || now - lastSentMs >= 33) {
             lastSentMs = now;
-            sendPointerWithFallback({
+            sendPointer({
               type: "pointer",
-              x: outX,
-              y: outY,
-              space,
+              x: frame.x,
+              y: frame.y,
               gesture: frame.gesture,
               clickEvent: Boolean(frame.clickEvent),
-              scrollDeltaY: deltaY,
+              scrollDeltaY: Number(frame.scrollDeltaY || 0),
               t: Date.now(),
             });
           }
         });
       } catch (err) {
-        trackerReadoutEl.textContent = `Tracker error: ${err.message}`;
-        console.error(err);
+        cameraStarted = false;
+        trackerReadoutEl.textContent = `Camera permission needed or unavailable: ${err.message}`;
       }
     }
 
-    document.getElementById("startCamBtn").addEventListener("click", async () => {
-      stopHandTracking();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
-        audio: false,
-      });
-      video.srcObject = stream;
-      camState = "cam:live";
-      renderStatus();
+    pauseBtn.addEventListener("click", () => {
+      if (!trackerCtrl) return;
+      const next = pauseBtn.dataset.paused !== "true";
+      pauseBtn.dataset.paused = String(next);
+      pauseBtn.textContent = next ? "Resume Tracking" : "Pause During Video";
+      trackerCtrl.setPaused(next);
+    });
 
-      if (video.readyState >= 2) {
-        await launchTracker();
-      } else {
-        video.addEventListener("loadeddata", launchTracker, { once: true });
+    function sendSignal(payload) {
+      if (signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
+        signalingSocket.send(JSON.stringify({ code: roomCode, role: roleEl.value, ...payload }));
       }
+    }
+
+    function sendPointer(payload) {
+      const sent = rtc?.channel?.readyState === "open" ? rtc.sendPointer(payload) : false;
+      if (!sent && signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
+        signalingSocket.send(JSON.stringify({ code: roomCode, role: roleEl.value, ...payload }));
+      }
+    }
+
+    function handleTabletPointer(msg) {
+      if (msg.type !== "pointer" || roleEl.value !== "tablet") return;
+      if (typeof msg.x !== "number" || typeof msg.y !== "number") {
+        remoteCursor.style.display = "none";
+        return;
+      }
+      const x = Math.max(0, Math.min(1, msg.x));
+      const y = Math.max(0, Math.min(1, msg.y));
+      remoteCursor.style.display = "block";
+      remoteCursor.style.left = `${x * window.innerWidth}px`;
+      remoteCursor.style.top = `${y * window.innerHeight}px`;
+      if (msg.clickEvent) {
+        remoteCursor.style.borderColor = "#22c55e";
+        clearTimeout(clickFlashTimer);
+        clickFlashTimer = setTimeout(() => { remoteCursor.style.borderColor = "#38bdf8"; }, 300);
+      }
+      tabletReadoutEl.textContent = `Connected • gesture=${msg.gesture ?? "hover"}`;
+    }
+
+    document.getElementById("connectBtn").addEventListener("click", () => {
+      const code = codeEl.value.trim().toUpperCase();
+      const url = document.getElementById("signalUrl").value.trim();
+      if (!code) return;
+
+      roomCode = code;
+      appLaunched = false;
+      statusEl.textContent = `Connecting to room ${code}…`;
+
+      rtc?.close();
+      rtc = new ProjTouchRTC({
+        role: roleEl.value,
+        onMessage: handleTabletPointer,
+        onStateChange: (s) => {
+          statusEl.textContent = `Room ${code} • ${s}`;
+          if (roleEl.value === "tablet" && (s === "connected" || s === "open")) {
+            launchCompanionApp(code);
+          }
+        },
+      });
+      rtc.attachSignaling(sendSignal);
+
+      signalingSocket?.close();
+      signalingSocket = new WebSocket(url);
+      signalingSocket.onopen = () => {
+        signalingSocket.send(JSON.stringify({ type: "join", code, role: roleEl.value }));
+        if (roleEl.value === "sender") startRearCameraOnce();
+      };
+      signalingSocket.onmessage = async (ev) => {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch { return; }
+        if (msg.type === "error") {
+          statusEl.textContent = "Couldn’t connect. Check the pairing code and try again.";
+          return;
+        }
+        if (msg.type === "peer-joined" || msg.type === "peer-ready") {
+          statusEl.textContent = `Paired in room ${code}`;
+          if (roleEl.value === "tablet") launchCompanionApp(code);
+          if (roleEl.value === "sender") await rtc.startOffer();
+          return;
+        }
+        if (msg.type === "pointer") return handleTabletPointer(msg);
+        await rtc.handleSignal(msg);
+      };
+      signalingSocket.onerror = () => {
+        statusEl.textContent = "Connection error. Check your network and try again.";
+      };
     });
 
     window.addEventListener("beforeunload", () => {
