@@ -119,7 +119,7 @@
   <div id="remoteCursor"></div>
 
   <script type="module">
-    import { startHandTracking, stopHandTracking } from "./tracker.js?v=5";
+    import { startHandTracking, stopHandTracking } from "./tracker.js?v=6";
     import { ProjTouchRTC } from "./rtc.js?v=2";
 
     const roleEl = document.getElementById("role");
@@ -135,11 +135,9 @@
     const video = document.getElementById("video");
     const previewCanvas = document.getElementById("previewCanvas");
 
-    const SCROLL_STEP = 0.35;          // Flip to -0.35 if up/down feels inverted
-    const SCROLL_TRIGGER_DY = 0.04;    // Vertical distance from anchor for a step
-    const SCROLL_CANCEL_DY = 0.035;    // Moving this far during grace window cancels click -> scrolls
-    const PENDING_CLICK_MS = 160;      // Grace window to tell click apart from fist-scroll
-    const SCROLL_COOLDOWN_MS = 450;
+    // Large fixed scroll step (flip sign if point_up / point_down feels reversed)
+    const SCROLL_STEP = 0.85;
+    const SCROLL_COOLDOWN_MS = 380;
     const CLICK_COOLDOWN_MS = 450;
 
     const CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -161,35 +159,8 @@
     let lastSentMs = 0;
     let lastScrollSentMs = 0;
     let lastClickMs = 0;
-    let scrollAnchorY = null;
-    let scrollModeActive = false;
-    let pendingClick = null; // { x, y, startedAt, timer }
+    let lockedClickPos = null;
     let clickFlashTimer = null;
-
-    function clearPendingClick() {
-      if (pendingClick?.timer) {
-        clearTimeout(pendingClick.timer);
-      }
-      pendingClick = null;
-    }
-
-    function commitPendingClick() {
-      if (!pendingClick) return;
-      const { x, y } = pendingClick;
-      clearPendingClick();
-      const now = performance.now();
-      if (now - lastClickMs < CLICK_COOLDOWN_MS) return;
-      lastClickMs = now;
-      sendPointer({
-        type: "pointer",
-        x,
-        y,
-        gesture: "click",
-        clickEvent: true,
-        scrollDeltaY: 0,
-        t: Date.now(),
-      });
-    }
 
     function companionLaunchUrl(code) {
       return `projtouch://pair?code=${encodeURIComponent(code)}`;
@@ -214,7 +185,6 @@
       if (!isSender) {
         stopHandTracking();
         cameraStarted = false;
-        clearPendingClick();
       } else {
         remoteCursor.style.display = "none";
       }
@@ -236,9 +206,7 @@
         trackerCtrl = await startHandTracking(video, previewCanvas, (frame) => {
           const now = performance.now();
           if (!frame.detected) {
-            clearPendingClick();
-            scrollAnchorY = null;
-            scrollModeActive = false;
+            lockedClickPos = null;
             trackerReadoutEl.textContent = `No hand detected • ${frame.armed ? "Ready" : "Open palm to reset"}`;
             sendPointer({
               type: "pointer",
@@ -252,76 +220,35 @@
             return;
           }
 
-          const isFistLike = frame.gesture === "fist" || frame.gesture === "scroll";
-
-          // Start grace window on early-click edge so moving into a scroll cancels the tap
-          if (frame.clickEvent && now - lastClickMs >= CLICK_COOLDOWN_MS) {
-            clearPendingClick();
-            pendingClick = {
-              x: frame.x,
-              y: frame.y,
-              startedAt: now,
-              timer: setTimeout(commitPendingClick, PENDING_CLICK_MS),
-            };
-          }
-
           let scrollDeltaY = 0;
-          let outX = frame.x;
-          let outY = frame.y;
-
-          if (isFistLike) {
-            if (scrollAnchorY === null) {
-              scrollAnchorY = frame.y;
-            }
-            const dyFromAnchor = frame.y - scrollAnchorY;
-
-            // If user starts dragging vertically during the grace window, cancel the click
-            if (pendingClick && Math.abs(frame.y - pendingClick.y) >= SCROLL_CANCEL_DY) {
-              clearPendingClick();
-              scrollModeActive = true;
-              scrollAnchorY = pendingClick ? pendingClick.y : frame.y;
-            }
-
-            if (scrollModeActive || Math.abs(dyFromAnchor) >= SCROLL_TRIGGER_DY) {
-              scrollModeActive = true;
-              clearPendingClick();
-              if (Math.abs(dyFromAnchor) >= SCROLL_TRIGGER_DY && now - lastScrollSentMs >= SCROLL_COOLDOWN_MS) {
-                scrollDeltaY = dyFromAnchor > 0 ? SCROLL_STEP : -SCROLL_STEP;
-                scrollAnchorY = frame.y;
-                lastScrollSentMs = now;
-              }
-            }
-
-            if (pendingClick) {
-              outX = pendingClick.x;
-              outY = pendingClick.y;
-            }
-          } else {
-            // Opened hand: if a pending click was waiting and hand stayed still, commit it
-            if (pendingClick) {
-              commitPendingClick();
-            }
-            scrollAnchorY = null;
-            scrollModeActive = false;
+          if (frame.scrollDir !== 0 && now - lastScrollSentMs >= SCROLL_COOLDOWN_MS) {
+            scrollDeltaY = frame.scrollDir * SCROLL_STEP;
+            lastScrollSentMs = now;
           }
 
-          const modeLabel = scrollModeActive
-            ? "scroll-hold"
-            : pendingClick
-              ? "click-pending"
-              : frame.gesture;
+          let clickEvent = false;
+          if (frame.clickEvent && now - lastClickMs >= CLICK_COOLDOWN_MS) {
+            clickEvent = true;
+            lastClickMs = now;
+            lockedClickPos = { x: frame.x, y: frame.y };
+          } else if (frame.gesture === "open") {
+            lockedClickPos = null;
+          }
+
+          const outX = clickEvent && lockedClickPos ? lockedClickPos.x : frame.x;
+          const outY = clickEvent && lockedClickPos ? lockedClickPos.y : frame.y;
 
           trackerReadoutEl.textContent =
-            `Hand detected • ${modeLabel} • (${outX.toFixed(2)}, ${outY.toFixed(2)})`;
+            `Hand detected • ${frame.gesture} • (${outX.toFixed(2)}, ${outY.toFixed(2)})`;
 
-          if (scrollDeltaY !== 0 || now - lastSentMs >= 33) {
+          if (clickEvent || scrollDeltaY !== 0 || now - lastSentMs >= 33) {
             lastSentMs = now;
             sendPointer({
               type: "pointer",
               x: outX,
               y: outY,
-              gesture: scrollModeActive ? "scroll" : frame.gesture,
-              clickEvent: false,
+              gesture: frame.gesture,
+              clickEvent,
               scrollDeltaY,
               t: Date.now(),
             });
@@ -390,9 +317,7 @@
       roomCode = code;
       launchAttemptedOnStream = false;
       liveStreamActive = false;
-      scrollAnchorY = null;
-      scrollModeActive = false;
-      clearPendingClick();
+      lockedClickPos = null;
       statusEl.textContent = `Connecting to Room ${code}…`;
 
       rtc?.close();
@@ -436,7 +361,6 @@
     });
 
     window.addEventListener("beforeunload", () => {
-      clearPendingClick();
       stopHandTracking();
       rtc?.close();
       signalingSocket?.close();

@@ -8,13 +8,12 @@ const WASM_URL =
 const MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
 
-// Anti-false-hand gate (ignores tiny background hands in video/rooms)
 const MIN_PALM_SCALE = 0.085;
 const PERSIST_FRAMES = 3;
 
-// Lower = earlier click while closing (was ~tight fist). Tune 0.52–0.65 to taste.
+// Tune 0.52–0.65 to make clicking earlier or later
 const EARLY_CURL_THRESHOLD = 0.56;
-const MIN_CURLED_FINGERS = 3;
+const MIN_CURLED_FINGERS_FOR_FIST = 3;
 
 let landmarker = null;
 let rafId = null;
@@ -22,16 +21,26 @@ let running = false;
 let paused = false;
 
 function dist2D(a, b) {
-  const dx = a.x - b.x;
-  const dy = a.y - b.y;
-  return Math.hypot(dx, dy);
+  return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-function computeCurlMetrics(lm) {
+function fingerCurl(wrist, mcp, tip) {
+  const mcpDist = Math.max(dist2D(wrist, mcp), 1e-5);
+  const tipDist = dist2D(wrist, tip);
+  const ratio = tipDist / mcpDist;
+  return Math.max(0, Math.min(1, (2.0 - ratio) / 1.05));
+}
+
+function analyzeHand(lm) {
   const wrist = lm[0];
   const indexMcp = lm[5];
+  const indexTip = lm[8];
   const middleMcp = lm[9];
+  const middleTip = lm[12];
+  const ringMcp = lm[13];
+  const ringTip = lm[16];
   const pinkyMcp = lm[17];
+  const pinkyTip = lm[20];
 
   const palmScale = Math.max(
     dist2D(wrist, middleMcp),
@@ -39,35 +48,54 @@ function computeCurlMetrics(lm) {
     1e-5
   );
 
-  // Compare tip-to-wrist vs MCP-to-wrist for index(8), middle(12), ring(16), pinky(20)
-  const fingers = [
-    [5, 8],
-    [9, 12],
-    [13, 16],
-    [17, 20],
-  ];
+  const indexCurl = fingerCurl(wrist, indexMcp, indexTip);
+  const middleCurl = fingerCurl(wrist, middleMcp, middleTip);
+  const ringCurl = fingerCurl(wrist, ringMcp, ringTip);
+  const pinkyCurl = fingerCurl(wrist, pinkyMcp, pinkyTip);
 
-  let curledCount = 0;
-  let curlSum = 0;
+  const allCurls = [indexCurl, middleCurl, ringCurl, pinkyCurl];
+  const curledCount = allCurls.filter((c) => c >= EARLY_CURL_THRESHOLD).length;
+  const avgCurl = allCurls.reduce((a, b) => a + b, 0) / allCurls.length;
 
-  for (const [mcpIdx, tipIdx] of fingers) {
-    const mcpDist = Math.max(dist2D(wrist, lm[mcpIdx]), 1e-5);
-    const tipDist = dist2D(wrist, lm[tipIdx]);
-    // Open hand: tipDist is ~1.7-2.2x mcpDist. Closing hand: drops toward <=1.0x.
-    const ratio = tipDist / mcpDist;
-    const curl = Math.max(0, Math.min(1, (2.0 - ratio) / 1.05));
-    curlSum += curl;
-    if (curl >= EARLY_CURL_THRESHOLD) curledCount += 1;
+  const indexExtended = indexCurl < 0.38;
+  const othersCurled =
+    middleCurl >= EARLY_CURL_THRESHOLD &&
+    ringCurl >= EARLY_CURL_THRESHOLD &&
+    pinkyCurl >= EARLY_CURL_THRESHOLD;
+
+  let gesture = "open";
+  let scrollDir = 0; // -1 = up, +1 = down, 0 = none
+
+  if (indexExtended && othersCurled) {
+    const dy = indexTip.y - indexMcp.y;
+    if (dy < -0.05) {
+      gesture = "point_up";
+      scrollDir = -1;
+    } else if (dy > 0.05) {
+      gesture = "point_down";
+      scrollDir = 1;
+    } else {
+      gesture = "point";
+    }
+  } else if (
+    curledCount >= MIN_CURLED_FINGERS_FOR_FIST ||
+    avgCurl >= EARLY_CURL_THRESHOLD + 0.06
+  ) {
+    gesture = "fist";
   }
 
-  const avgCurl = curlSum / fingers.length;
-  const isCurled = curledCount >= MIN_CURLED_FINGERS || avgCurl >= EARLY_CURL_THRESHOLD + 0.06;
-
-  // Center of palm/knuckles for stable cursor coordinates
   const cx = (wrist.x + indexMcp.x + middleMcp.x + pinkyMcp.x) / 4;
   const cy = (wrist.y + indexMcp.y + middleMcp.y + pinkyMcp.y) / 4;
 
-  return { palmScale, avgCurl, curledCount, isCurled, x: cx, y: cy };
+  return {
+    palmScale,
+    avgCurl,
+    curledCount,
+    gesture,
+    scrollDir,
+    x: cx,
+    y: cy,
+  };
 }
 
 function drawPreview(canvas, video, lm, stateText) {
@@ -95,8 +123,8 @@ function drawPreview(canvas, video, lm, stateText) {
   }
 
   if (stateText) {
-    ctx.fillStyle = "rgba(15, 18, 23, 0.75)";
-    ctx.fillRect(10, 10, 260, 28);
+    ctx.fillStyle = "rgba(15, 18, 23, 0.78)";
+    ctx.fillRect(10, 10, 290, 28);
     ctx.fillStyle = "#f3f5f8";
     ctx.font = "13px system-ui, sans-serif";
     ctx.fillText(stateText, 18, 29);
@@ -127,8 +155,8 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
   let seenFrames = 0;
   let smoothX = null;
   let smoothY = null;
-  let prevCurled = false;
-  let armed = true; // Must open palm once after a click before another click can arm
+  let prevGesture = "open";
+  let armed = true;
   let lastVideoTime = -1;
 
   const tick = () => {
@@ -149,19 +177,20 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
         seenFrames = 0;
         smoothX = null;
         smoothY = null;
-        prevCurled = false;
+        prevGesture = "open";
         drawPreview(previewCanvas, videoEl, null, "No hand");
         onFrame({
           detected: false,
           armed,
           gesture: "none",
+          scrollDir: 0,
           x: null,
           y: null,
           clickEvent: false,
           scrollDeltaY: 0,
         });
       } else {
-        const m = computeCurlMetrics(lm);
+        const m = analyzeHand(lm);
 
         if (m.palmScale < MIN_PALM_SCALE) {
           seenFrames = 0;
@@ -170,6 +199,7 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
             detected: false,
             armed,
             gesture: "none",
+            scrollDir: 0,
             x: null,
             y: null,
             clickEvent: false,
@@ -178,38 +208,37 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
         } else {
           seenFrames += 1;
           if (seenFrames >= PERSIST_FRAMES) {
-            // Mirror X so moving hand right feels natural on screen
             const rawX = 1 - Math.max(0, Math.min(1, m.x));
             const rawY = Math.max(0, Math.min(1, m.y));
 
             smoothX = smoothX === null ? rawX : smoothX * 0.65 + rawX * 0.35;
             smoothY = smoothY === null ? rawY : smoothY * 0.65 + rawY * 0.35;
 
-            if (!m.isCurled) {
+            if (m.gesture === "open") {
               armed = true;
             }
 
-            // Early click triggers as soon as hand starts closing (before a full fist)
-            const risingEdgeCurl = m.isCurled && !prevCurled;
-            const clickEvent = risingEdgeCurl && armed;
+            // Only a fist triggers a click—pointing up/down never clicks
+            const clickEvent =
+              m.gesture === "fist" && prevGesture !== "fist" && armed;
             if (clickEvent) {
               armed = false;
             }
 
-            const gesture = m.isCurled ? "fist" : "open";
-            prevCurled = m.isCurled;
+            prevGesture = m.gesture;
 
             drawPreview(
               previewCanvas,
               videoEl,
               lm,
-              `${gesture} curl=${m.avgCurl.toFixed(2)} fingers=${m.curledCount}`
+              `${m.gesture} curl=${m.avgCurl.toFixed(2)} fingers=${m.curledCount}`
             );
 
             onFrame({
               detected: true,
               armed,
-              gesture,
+              gesture: m.gesture,
+              scrollDir: m.scrollDir,
               x: smoothX,
               y: smoothY,
               curlScore: m.avgCurl,
