@@ -32,6 +32,7 @@
     }
     button { background: #3b82f6; border: none; font-weight: 600; cursor: pointer; }
     button.secondary { background: #262e3d; }
+    button.active { background: #0284c7; outline: 2px solid #7dd3fc; }
     .code-input {
       width: 124px;
       text-transform: uppercase;
@@ -39,15 +40,16 @@
       font-weight: 700;
       text-align: center;
     }
-    .status-pill {
+    .status-pill, .gp-pill {
       display: inline-block;
       margin-top: 12px;
       padding: 6px 12px;
       border-radius: 999px;
       background: #121720;
       color: #cbd5e1;
-      font-size: 0.9rem;
+      font-size: 0.88rem;
     }
+    .gp-pill.ok { color: #86efac; border: 1px solid #166534; }
     .muted { color: #9aa5b8; font-size: 0.92rem; margin: 6px 0 0; }
     .notice {
       margin-top: 10px;
@@ -69,6 +71,82 @@
     }
     details { margin-top: 12px; }
     summary { cursor: pointer; color: #9aa5b8; font-size: 0.88rem; }
+    .toggle-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .toggle-item {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      padding: 9px 11px;
+      border-radius: 10px;
+      background: #121720;
+      border: 1px solid #263042;
+      font-size: 0.88rem;
+    }
+    .stick-layout {
+      display: flex;
+      gap: 20px;
+      align-items: center;
+      justify-content: space-around;
+      flex-wrap: wrap;
+      margin-top: 14px;
+    }
+    .stick-base {
+      position: relative;
+      width: 184px;
+      height: 184px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #232c3b, #10141b);
+      border: 2px solid #334155;
+      touch-action: none;
+      user-select: none;
+    }
+    .stick-knob {
+      position: absolute;
+      width: 72px;
+      height: 72px;
+      left: 56px;
+      top: 56px;
+      border-radius: 50%;
+      background: #38bdf8;
+      border: 3px solid #e0f2fe;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+      pointer-events: none;
+    }
+    .cluster {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      user-select: none;
+    }
+    .tri-btn {
+      width: 84px;
+      height: 56px;
+      border-radius: 14px;
+      background: #262e3d;
+      border: 1px solid #3b465c;
+      font-size: 1.25rem;
+      touch-action: none;
+    }
+    .click-circle {
+      width: 84px;
+      height: 84px;
+      border-radius: 50%;
+      background: #2563eb;
+      border: 3px solid #93c5fd;
+      font-weight: 700;
+      font-size: 0.95rem;
+      touch-action: none;
+    }
+    .click-circle.drag-locked {
+      background: #16a34a;
+      border-color: #bbf7d0;
+    }
     #remoteCursor {
       display: none;
       position: fixed;
@@ -90,38 +168,84 @@
 <body>
   <div class="card">
     <h1 style="margin:0 0 4px;font-size:1.5rem">ProjTouch</h1>
-    <p class="muted" style="margin:0 0 14px">Pair your phone camera with your tablet to auto-launch the companion app.</p>
+    <p class="muted" style="margin:0 0 14px">Pair your phone camera or joystick with your tablet/PC.</p>
     <div class="row">
       <select id="role">
-        <option value="sender">Phone (Camera)</option>
+        <option value="sender">Phone (Sender)</option>
         <option value="tablet">Tablet (Display)</option>
       </select>
       <input id="code" class="code-input" maxlength="6" aria-label="Pairing code" />
       <button id="newCodeBtn" class="secondary" type="button">New Code</button>
       <button id="connectBtn" type="button">Connect</button>
     </div>
-    <div id="status" class="status-pill">Ready to pair</div>
+    <div class="row">
+      <div id="status" class="status-pill">Ready to pair</div>
+      <div id="gamepadStatus" class="gp-pill">Gamepad: Not detected (press a button once)</div>
+    </div>
+
+    <details>
+      <summary>Controls &amp; Bluetooth gamepad settings</summary>
+      <div class="toggle-grid">
+        <label class="toggle-item">
+          <input id="hapticsToggle" type="checkbox" checked />
+          Haptic pulse (optional)
+        </label>
+        <label class="toggle-item">
+          <input id="precisionToggle" type="checkbox" checked />
+          Precision speed (optional)
+        </label>
+        <label class="toggle-item">
+          <input id="dragLockToggle" type="checkbox" />
+          Drag lock on hold (optional)
+        </label>
+      </div>
+      <p id="gamepadDebug" class="muted">Generic controller mapping: Left stick = move, Button 0 = click, D-pad/Right Y = scroll.</p>
+    </details>
+
     <details>
       <summary>Connection settings</summary>
       <div class="row" style="margin-top:8px">
         <input id="signalUrl" value="wss://projtouch.onrender.com" style="flex:1;min-width:220px" />
       </div>
       <div class="notice">
-        <strong>Signaling relay URL:</strong> This WebSocket endpoint pairs your devices and forwards control messages; it is not a permanent personal account. You can replace it with your own self-hosted <code>wss://</code> server or local relay at any time. <strong>Usage &amp; limits:</strong> Default public/free-tier relays are typically subject to instance-hour, bandwidth, concurrency, and rate limits. Please do not exceed fair-use caps or rely on the default endpoint for high-volume or production traffic.
+        <strong>Signaling relay URL:</strong> Pairs your devices and forwards control messages; it is not a personal account. You can self-host your own <code>wss://</code> relay anytime. Default free-tier relays have instance-hour, bandwidth, and rate caps—avoid high-volume or production traffic.
       </div>
     </details>
   </div>
 
   <div class="card" id="senderPanel">
     <div class="row" style="justify-content:space-between">
-      <h2 style="margin:0;font-size:1.15rem">Camera Touchpad</h2>
-      <button id="pauseBtn" class="secondary" type="button">Pause During Video</button>
+      <h2 style="margin:0;font-size:1.15rem">Input Mode</h2>
+      <div class="row">
+        <button id="modeCameraBtn" class="active" type="button">Rear Camera</button>
+        <button id="modeJoystickBtn" class="secondary" type="button">Joystick</button>
+      </div>
     </div>
-    <video id="video" playsinline autoplay muted></video>
-    <canvas id="previewCanvas" class="preview"></canvas>
-    <p id="trackerReadout" class="muted">Rear camera starts automatically once connected.</p>
-    <div class="notice">
-      <strong>Privacy &amp; telemetry notice:</strong> Hand tracking runs locally in this browser session. Only lightweight control data(cursor coordinates (<code>x</code>, <code>y</code>), gesture state, click events, and scroll deltas)is transmitted to pair and control the target device. Camera frames, photos, and video streams are never uploaded to the signaling server.
+
+    <div id="cameraSection">
+      <div class="row" style="justify-content:flex-end;margin-top:10px">
+        <button id="pauseBtn" class="secondary" type="button">Pause During Video</button>
+      </div>
+      <video id="video" playsinline autoplay muted></video>
+      <canvas id="previewCanvas" class="preview"></canvas>
+      <p id="trackerReadout" class="muted">Rear camera starts automatically once connected.</p>
+      <div class="notice">
+        <strong>Privacy notice:</strong> Tracking runs locally in the browser. Only <code>x</code>, <code>y</code>, gesture state, click flags, and scroll deltas are sent—never camera photos or video.
+      </div>
+    </div>
+
+    <div id="joystickSection" style="display:none">
+      <div class="stick-layout">
+        <div id="stickBase" class="stick-base" aria-label="Analog joystick">
+          <div id="stickKnob" class="stick-knob"></div>
+        </div>
+        <div class="cluster">
+          <button id="scrollUpBtn" class="tri-btn" type="button" aria-label="Scroll up">▲</button>
+          <button id="clickCircleBtn" class="click-circle" type="button">CLICK</button>
+          <button id="scrollDownBtn" class="tri-btn" type="button" aria-label="Scroll down">▼</button>
+        </div>
+      </div>
+      <p id="joystickReadout" class="muted">Drag stick to aim • Center circle to click • ▲/▼ to scroll.</p>
     </div>
   </div>
 
@@ -142,9 +266,16 @@
     const roleEl = document.getElementById("role");
     const codeEl = document.getElementById("code");
     const statusEl = document.getElementById("status");
+    const gpStatusEl = document.getElementById("gamepadStatus");
+    const gpDebugEl = document.getElementById("gamepadDebug");
     const senderPanel = document.getElementById("senderPanel");
     const tabletPanel = document.getElementById("tabletPanel");
+    const cameraSection = document.getElementById("cameraSection");
+    const joystickSection = document.getElementById("joystickSection");
+    const modeCameraBtn = document.getElementById("modeCameraBtn");
+    const modeJoystickBtn = document.getElementById("modeJoystickBtn");
     const trackerReadoutEl = document.getElementById("trackerReadout");
+    const joystickReadoutEl = document.getElementById("joystickReadout");
     const tabletReadoutEl = document.getElementById("tabletReadout");
     const openAppBtn = document.getElementById("openAppBtn");
     const pauseBtn = document.getElementById("pauseBtn");
@@ -152,7 +283,16 @@
     const video = document.getElementById("video");
     const previewCanvas = document.getElementById("previewCanvas");
 
-    // Small step (0.012) with a faster repeat cooldown (flip sign if scroll_up / scroll_down feels reversed)
+    const hapticsToggle = document.getElementById("hapticsToggle");
+    const precisionToggle = document.getElementById("precisionToggle");
+    const dragLockToggle = document.getElementById("dragLockToggle");
+
+    const stickBase = document.getElementById("stickBase");
+    const stickKnob = document.getElementById("stickKnob");
+    const scrollUpBtn = document.getElementById("scrollUpBtn");
+    const scrollDownBtn = document.getElementById("scrollDownBtn");
+    const clickCircleBtn = document.getElementById("clickCircleBtn");
+
     const SCROLL_STEP = 0.012;
     const SCROLL_COOLDOWN_MS = 250;
     const CLICK_COOLDOWN_MS = 450;
@@ -171,6 +311,7 @@
     let roomCode = "";
     let trackerCtrl = null;
     let cameraStarted = false;
+    let inputMode = "camera"; // "camera" | "joystick"
     let launchAttemptedOnStream = false;
     let liveStreamActive = false;
     let lastSentMs = 0;
@@ -179,6 +320,23 @@
     let lockedClickPos = null;
     let clickFlashTimer = null;
 
+    // Virtual cursor state (used by Joystick & Bluetooth Gamepad)
+    let cursorX = 0.5;
+    let cursorY = 0.5;
+    let stickVx = 0;
+    let stickVy = 0;
+    let activeStickPointerId = null;
+    let heldScrollDir = 0; // -1 up, +1 down, 0 none
+    let dragLockActive = false;
+    let dragHoldTimer = null;
+    let prevGpClickPressed = false;
+
+    function pulseHaptic(ms = 14) {
+      if (hapticsToggle.checked && typeof navigator.vibrate === "function") {
+        navigator.vibrate(ms);
+      }
+    }
+
     function companionLaunchUrl(code) {
       return `projtouch://pair?code=${encodeURIComponent(code)}`;
     }
@@ -186,14 +344,32 @@
     function triggerLaunchOnceOnLivestream(forceManual = false) {
       const url = companionLaunchUrl(roomCode);
       openAppBtn.style.display = "inline-block";
-      openAppBtn.onclick = () => {
-        window.location.href = url;
-      };
+      openAppBtn.onclick = () => { window.location.href = url; };
       if (forceManual || !launchAttemptedOnStream) {
         launchAttemptedOnStream = true;
         window.location.href = url;
       }
     }
+
+    function setInputMode(mode) {
+      inputMode = mode;
+      const isCam = mode === "camera";
+      modeCameraBtn.className = isCam ? "active" : "secondary";
+      modeJoystickBtn.className = isCam ? "secondary" : "active";
+      cameraSection.style.display = isCam ? "block" : "none";
+      joystickSection.style.display = isCam ? "none" : "block";
+
+      if (!isCam) {
+        trackerCtrl?.setPaused(true);
+      } else {
+        trackerCtrl?.setPaused(pauseBtn.dataset.paused === "true");
+        if (signalingSocket?.readyState === WebSocket.OPEN) {
+          startRearCameraOnce();
+        }
+      }
+    }
+    modeCameraBtn.addEventListener("click", () => setInputMode("camera"));
+    modeJoystickBtn.addEventListener("click", () => setInputMode("joystick"));
 
     function syncRolePanels() {
       const isSender = roleEl.value === "sender";
@@ -209,8 +385,38 @@
     roleEl.addEventListener("change", syncRolePanels);
     syncRolePanels();
 
+    function sendSignal(payload) {
+      if (signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
+        signalingSocket.send(JSON.stringify({ code: roomCode, role: roleEl.value, ...payload }));
+      }
+    }
+
+    function sendPointer(payload) {
+      const sent = rtc?.channel?.readyState === "open" ? rtc.sendPointer(payload) : false;
+      if (!sent && signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
+        signalingSocket.send(JSON.stringify({ code: roomCode, role: roleEl.value, ...payload }));
+      }
+    }
+
+    function emitClick(gestureLabel = "fist") {
+      const now = performance.now();
+      if (now - lastClickMs < CLICK_COOLDOWN_MS) return;
+      lastClickMs = now;
+      pulseHaptic(dragLockActive ? 28 : 16);
+      sendPointer({
+        type: "pointer",
+        x: cursorX,
+        y: cursorY,
+        gesture: gestureLabel,
+        clickEvent: true,
+        dragLock: dragLockActive,
+        scrollDeltaY: 0,
+        t: Date.now(),
+      });
+    }
+
     async function startRearCameraOnce() {
-      if (cameraStarted || roleEl.value !== "sender") return;
+      if (cameraStarted || roleEl.value !== "sender" || inputMode !== "camera") return;
       cameraStarted = true;
       trackerReadoutEl.textContent = "Starting rear camera…";
       try {
@@ -221,18 +427,14 @@
         video.srcObject = stream;
         await video.play();
         trackerCtrl = await startHandTracking(video, previewCanvas, (frame) => {
+          if (inputMode !== "camera") return;
           const now = performance.now();
           if (!frame.detected) {
             lockedClickPos = null;
             trackerReadoutEl.textContent = `No hand detected • ${frame.armed ? "Ready" : "Open palm to reset"}`;
             sendPointer({
-              type: "pointer",
-              x: null,
-              y: null,
-              gesture: "none",
-              clickEvent: false,
-              scrollDeltaY: 0,
-              t: Date.now(),
+              type: "pointer", x: null, y: null, gesture: "none",
+              clickEvent: false, scrollDeltaY: 0, t: Date.now(),
             });
             return;
           }
@@ -241,6 +443,7 @@
           if (frame.scrollDir !== 0 && now - lastScrollSentMs >= SCROLL_COOLDOWN_MS) {
             scrollDeltaY = frame.scrollDir * SCROLL_STEP;
             lastScrollSentMs = now;
+            pulseHaptic(8);
           }
 
           let clickEvent = false;
@@ -248,12 +451,15 @@
             clickEvent = true;
             lastClickMs = now;
             lockedClickPos = { x: frame.x, y: frame.y };
+            pulseHaptic(16);
           } else if (frame.gesture === "open") {
             lockedClickPos = null;
           }
 
           const outX = clickEvent && lockedClickPos ? lockedClickPos.x : frame.x;
           const outY = clickEvent && lockedClickPos ? lockedClickPos.y : frame.y;
+          cursorX = outX;
+          cursorY = outY;
 
           trackerReadoutEl.textContent =
             `Hand detected • ${frame.gesture} • (${outX.toFixed(2)}, ${outY.toFixed(2)})`;
@@ -261,13 +467,8 @@
           if (clickEvent || scrollDeltaY !== 0 || now - lastSentMs >= 33) {
             lastSentMs = now;
             sendPointer({
-              type: "pointer",
-              x: outX,
-              y: outY,
-              gesture: frame.gesture,
-              clickEvent,
-              scrollDeltaY,
-              t: Date.now(),
+              type: "pointer", x: outX, y: outY, gesture: frame.gesture,
+              clickEvent, scrollDeltaY, t: Date.now(),
             });
           }
         });
@@ -285,22 +486,189 @@
       trackerCtrl.setPaused(next);
     });
 
-    function sendSignal(payload) {
-      if (signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
-        signalingSocket.send(JSON.stringify({ code: roomCode, role: roleEl.value, ...payload }));
+    // Touch / pointer analog joystick
+    function updateStickFromClient(clientX, clientY) {
+      const rect = stickBase.getBoundingClientRect();
+      const maxR = rect.width * 0.36;
+      const dx = clientX - (rect.left + rect.width / 2);
+      const dy = clientY - (rect.top + rect.height / 2);
+      const dist = Math.hypot(dx, dy);
+      const clamped = Math.min(dist, maxR);
+      const angle = Math.atan2(dy, dx);
+      const kx = Math.cos(angle) * clamped;
+      const ky = Math.sin(angle) * clamped;
+      stickKnob.style.transform = `translate(${kx}px, ${ky}px)`;
+
+      const norm = dist / maxR;
+      const deadzone = 0.16;
+      if (norm < deadzone) {
+        stickVx = 0;
+        stickVy = 0;
+      } else {
+        const scaled = (norm - deadzone) / (1 - deadzone);
+        stickVx = Math.cos(angle) * scaled;
+        stickVy = Math.sin(angle) * scaled;
       }
     }
 
-    function sendPointer(payload) {
-      const sent = rtc?.channel?.readyState === "open" ? rtc.sendPointer(payload) : false;
-      if (!sent && signalingSocket?.readyState === WebSocket.OPEN && roomCode) {
-        signalingSocket.send(JSON.stringify({ code: roomCode, role: roleEl.value, ...payload }));
-      }
+    stickBase.addEventListener("pointerdown", (e) => {
+      activeStickPointerId = e.pointerId;
+      stickBase.setPointerCapture(e.pointerId);
+      updateStickFromClient(e.clientX, e.clientY);
+    });
+    stickBase.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== activeStickPointerId) return;
+      updateStickFromClient(e.clientX, e.clientY);
+    });
+    function releaseStick(e) {
+      if (activeStickPointerId !== null && e.pointerId !== activeStickPointerId) return;
+      activeStickPointerId = null;
+      stickVx = 0;
+      stickVy = 0;
+      stickKnob.style.transform = "translate(0px, 0px)";
     }
+    stickBase.addEventListener("pointerup", releaseStick);
+    stickBase.addEventListener("pointercancel", releaseStick);
+
+    // ▲ / ▼ scroll buttons
+    function bindHoldScroll(btn, dir) {
+      btn.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        heldScrollDir = dir;
+        lastScrollSentMs = 0;
+      });
+      const stop = () => { if (heldScrollDir === dir) heldScrollDir = 0; };
+      btn.addEventListener("pointerup", stop);
+      btn.addEventListener("pointerleave", stop);
+      btn.addEventListener("pointercancel", stop);
+    }
+    bindHoldScroll(scrollUpBtn, -1);
+    bindHoldScroll(scrollDownBtn, 1);
+
+    // Center ● click + optional drag lock
+    clickCircleBtn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      if (!dragLockToggle.checked) {
+        emitClick("click");
+        return;
+      }
+      clearTimeout(dragHoldTimer);
+      dragHoldTimer = setTimeout(() => {
+        dragLockActive = !dragLockActive;
+        clickCircleBtn.classList.toggle("drag-locked", dragLockActive);
+        clickCircleBtn.textContent = dragLockActive ? "LOCKED" : "CLICK";
+        emitClick(dragLockActive ? "drag_lock" : "drag_unlock");
+      }, 360);
+    });
+    clickCircleBtn.addEventListener("pointerup", () => {
+      if (!dragLockToggle.checked) return;
+      if (dragHoldTimer) {
+        clearTimeout(dragHoldTimer);
+        dragHoldTimer = null;
+        if (!dragLockActive) emitClick("click");
+      }
+    });
+
+    // Bluetooth / Web Gamepad API status + polling
+    let connectedGamepadIndex = null;
+    window.addEventListener("gamepadconnected", (e) => {
+      connectedGamepadIndex = e.gamepad.index;
+      gpStatusEl.className = "gp-pill ok";
+      gpStatusEl.textContent = `Gamepad: Connected — ${e.gamepad.id.slice(0, 32)}`;
+      pulseHaptic(20);
+    });
+    window.addEventListener("gamepaddisconnected", () => {
+      connectedGamepadIndex = null;
+      gpStatusEl.className = "gp-pill";
+      gpStatusEl.textContent = "Gamepad: Disconnected (press a button once)";
+    });
+
+    function pollGamepad() {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const pad = (connectedGamepadIndex !== null && pads[connectedGamepadIndex])
+        || Array.from(pads).find(Boolean)
+        || null;
+
+      if (!pad) {
+        return { vx: 0, vy: 0, scrollDir: 0, clickPressed: false };
+      }
+
+      if (connectedGamepadIndex === null) {
+        connectedGamepadIndex = pad.index;
+        gpStatusEl.className = "gp-pill ok";
+        gpStatusEl.textContent = `Gamepad: Connected — ${pad.id.slice(0, 32)}`;
+      }
+
+      const ax0 = pad.axes[0] ?? 0;
+      const ax1 = pad.axes[1] ?? 0;
+      const ax3 = pad.axes[3] ?? 0;
+      const dz = 0.2;
+      const vx = Math.abs(ax0) > dz ? ax0 : 0;
+      const vy = Math.abs(ax1) > dz ? ax1 : 0;
+
+      const dpadUp = Boolean(pad.buttons[12]?.pressed);
+      const dpadDown = Boolean(pad.buttons[13]?.pressed);
+      const scrollDir = dpadUp || ax3 < -0.55 ? -1 : dpadDown || ax3 > 0.55 ? 1 : 0;
+      const clickPressed = Boolean(pad.buttons[0]?.pressed || pad.buttons[10]?.pressed);
+
+      gpDebugEl.textContent =
+        `Pad #${pad.index} • axes=(${ax0.toFixed(2)}, ${ax1.toFixed(2)}) • btn0=${pad.buttons[0]?.pressed ? 1 : 0} • scroll=${scrollDir}`;
+
+      return { vx, vy, scrollDir, clickPressed };
+    }
+
+    // Frame loop for Joystick & Bluetooth Gamepad control
+    setInterval(() => {
+      if (roleEl.value !== "sender") return;
+      const now = performance.now();
+      const gp = pollGamepad();
+
+      const vx = inputMode === "joystick" ? (stickVx || gp.vx) : gp.vx;
+      const vy = inputMode === "joystick" ? (stickVy || gp.vy) : gp.vy;
+      const scrollDir = heldScrollDir || gp.scrollDir;
+
+      if (gp.clickPressed && !prevGpClickPressed) {
+        emitClick("gamepad_click");
+      }
+      prevGpClickPressed = gp.clickPressed;
+
+      const speed = precisionToggle.checked ? 0.0045 : 0.014;
+      const moved = Math.abs(vx) > 0.01 || Math.abs(vy) > 0.01;
+      if (moved) {
+        cursorX = Math.max(0, Math.min(1, cursorX + vx * speed));
+        cursorY = Math.max(0, Math.min(1, cursorY + vy * speed));
+      }
+
+      let scrollDeltaY = 0;
+      if (scrollDir !== 0 && now - lastScrollSentMs >= SCROLL_COOLDOWN_MS) {
+        scrollDeltaY = scrollDir * SCROLL_STEP;
+        lastScrollSentMs = now;
+        pulseHaptic(8);
+      }
+
+      if (inputMode === "joystick" || moved || scrollDeltaY !== 0) {
+        if (inputMode === "joystick") {
+          joystickReadoutEl.textContent =
+            `${precisionToggle.checked ? "Precision" : "Normal"} • (${cursorX.toFixed(2)}, ${cursorY.toFixed(2)})${dragLockActive ? " • DRAG LOCK" : ""}`;
+        }
+        if (scrollDeltaY !== 0 || (moved && now - lastSentMs >= 33)) {
+          lastSentMs = now;
+          sendPointer({
+            type: "pointer",
+            x: cursorX,
+            y: cursorY,
+            gesture: dragLockActive ? "drag_lock" : "joystick",
+            clickEvent: false,
+            dragLock: dragLockActive,
+            scrollDeltaY,
+            t: Date.now(),
+          });
+        }
+      }
+    }, 33);
 
     function handleTabletPointer(msg) {
       if (msg.type !== "pointer" || roleEl.value !== "tablet") return;
-
       liveStreamActive = true;
       statusEl.textContent = `Live stream active • Room ${roomCode}`;
       triggerLaunchOnceOnLivestream(false);
@@ -317,10 +685,14 @@
       remoteCursor.style.left = `${x * window.innerWidth}px`;
       remoteCursor.style.top = `${y * window.innerHeight}px`;
 
-      if (msg.clickEvent) {
+      if (msg.clickEvent || msg.dragLock) {
         remoteCursor.classList.add("clicking");
         clearTimeout(clickFlashTimer);
-        clickFlashTimer = setTimeout(() => remoteCursor.classList.remove("clicking"), 300);
+        if (!msg.dragLock) {
+          clickFlashTimer = setTimeout(() => remoteCursor.classList.remove("clicking"), 300);
+        }
+      } else {
+        remoteCursor.classList.remove("clicking");
       }
 
       tabletReadoutEl.textContent = "Stream connected • Companion app launch triggered once.";
@@ -355,7 +727,7 @@
       signalingSocket = new WebSocket(url);
       signalingSocket.onopen = () => {
         signalingSocket.send(JSON.stringify({ type: "join", code, role: roleEl.value }));
-        if (roleEl.value === "sender") startRearCameraOnce();
+        if (roleEl.value === "sender" && inputMode === "camera") startRearCameraOnce();
       };
       signalingSocket.onmessage = async (ev) => {
         let msg;
