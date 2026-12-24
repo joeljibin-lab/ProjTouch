@@ -10,7 +10,10 @@ const MODEL_URL =
 
 const MIN_PALM_SCALE = 0.085;
 const PERSIST_FRAMES = 3;
-const SCROLL_DIR_HOLD_FRAMES = 4;
+const SCROLL_HOLD_FRAMES = 3;
+
+// Flip to true if left/right feels backwards on your camera setup
+const MIRROR_X = false;
 
 // Tune 0.52–0.65 to make clicking earlier or later
 const EARLY_CURL_THRESHOLD = 0.56;
@@ -32,10 +35,9 @@ function fingerCurl(wrist, mcp, tip) {
   return Math.max(0, Math.min(1, (2.0 - ratio) / 1.05));
 }
 
-function analyzeHand(lm, lockedScrollDir) {
+function analyzeHand(lm) {
   const wrist = lm[0];
   const indexMcp = lm[5];
-  const indexPip = lm[6];
   const indexTip = lm[8];
   const middleMcp = lm[9];
   const middleTip = lm[12];
@@ -55,40 +57,24 @@ function analyzeHand(lm, lockedScrollDir) {
   const ringCurl = fingerCurl(wrist, ringMcp, ringTip);
   const pinkyCurl = fingerCurl(wrist, pinkyMcp, pinkyTip);
 
+  const indexUp = indexCurl < 0.42 && indexTip.y < indexMcp.y - 0.02;
+  const middleUp = middleCurl < 0.42 && middleTip.y < middleMcp.y - 0.02;
+  const ringCurled = ringCurl >= EARLY_CURL_THRESHOLD - 0.04;
+  const pinkyCurled = pinkyCurl >= EARLY_CURL_THRESHOLD - 0.04;
+
   const curls = [indexCurl, middleCurl, ringCurl, pinkyCurl];
   const curledCount = curls.filter((c) => c >= EARLY_CURL_THRESHOLD).length;
   const avgCurl = curls.reduce((a, b) => a + b, 0) / curls.length;
 
-  const indexExtended = indexCurl < 0.42;
-  const othersCurled =
-    middleCurl >= EARLY_CURL_THRESHOLD - 0.04 &&
-    ringCurl >= EARLY_CURL_THRESHOLD - 0.04 &&
-    pinkyCurl >= EARLY_CURL_THRESHOLD - 0.04;
-
-  // Normalize vertical offset by palmScale so distance from camera doesn't skew it
-  const tipVsMcpY = (indexTip.y - indexMcp.y) / palmScale;
-  const tipVsPipY = (indexTip.y - indexPip.y) / palmScale;
-  const tipVsWristY = (indexTip.y - wrist.y) / palmScale;
-  const combinedPitch = tipVsMcpY * 0.5 + tipVsPipY * 0.3 + tipVsWristY * 0.2;
-
-  // Hysteresis: require a stronger swing to flip an already-active scroll direction
-  const upThreshold = lockedScrollDir === -1 ? -0.18 : -0.34;
-  const downThreshold = lockedScrollDir === 1 ? 0.18 : 0.34;
-
   let gesture = "open";
   let rawScrollDir = 0;
 
-  if (indexExtended && othersCurled) {
-    if (combinedPitch <= upThreshold) {
-      gesture = "point_up";
-      rawScrollDir = -1;
-    } else if (combinedPitch >= downThreshold) {
-      gesture = "point_down";
-      rawScrollDir = 1;
-    } else {
-      gesture = "point";
-      rawScrollDir = 0;
-    }
+  if (indexUp && middleUp && ringCurled && pinkyCurled) {
+    gesture = "scroll_down";
+    rawScrollDir = 1;
+  } else if (indexUp && !middleUp && middleCurl >= EARLY_CURL_THRESHOLD - 0.04 && ringCurled && pinkyCurled) {
+    gesture = "scroll_up";
+    rawScrollDir = -1;
   } else if (
     curledCount >= MIN_CURLED_FINGERS_FOR_FIST ||
     avgCurl >= EARLY_CURL_THRESHOLD + 0.06
@@ -105,7 +91,6 @@ function analyzeHand(lm, lockedScrollDir) {
     curledCount,
     gesture,
     rawScrollDir,
-    combinedPitch,
     x: cx,
     y: cy,
   };
@@ -210,7 +195,7 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
           scrollDeltaY: 0,
         });
       } else {
-        const m = analyzeHand(lm, lockedScrollDir);
+        const m = analyzeHand(lm);
 
         if (m.palmScale < MIN_PALM_SCALE) {
           seenFrames = 0;
@@ -231,7 +216,8 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
         } else {
           seenFrames += 1;
           if (seenFrames >= PERSIST_FRAMES) {
-            const rawX = 1 - Math.max(0, Math.min(1, m.x));
+            const clampedX = Math.max(0, Math.min(1, m.x));
+            const rawX = MIRROR_X ? 1 - clampedX : clampedX;
             const rawY = Math.max(0, Math.min(1, m.y));
 
             smoothX = smoothX === null ? rawX : smoothX * 0.65 + rawX * 0.35;
@@ -241,7 +227,6 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
               armed = true;
             }
 
-            // Debounce pointing direction so it doesn't randomly flip up/down
             if (m.rawScrollDir === candidateDir) {
               candidateCount += 1;
             } else {
@@ -249,17 +234,17 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
               candidateCount = 1;
             }
 
-            if (m.gesture !== "point_up" && m.gesture !== "point_down") {
+            if (m.rawScrollDir === 0) {
               lockedScrollDir = 0;
-            } else if (candidateCount >= SCROLL_DIR_HOLD_FRAMES) {
+            } else if (candidateCount >= SCROLL_HOLD_FRAMES) {
               lockedScrollDir = candidateDir;
             }
 
             const effectiveGesture =
               lockedScrollDir === -1
-                ? "point_up"
+                ? "scroll_up"
                 : lockedScrollDir === 1
-                  ? "point_down"
+                  ? "scroll_down"
                   : m.gesture;
 
             const clickEvent =
@@ -274,7 +259,7 @@ export async function startHandTracking(videoEl, previewCanvas, onFrame) {
               previewCanvas,
               videoEl,
               lm,
-              `${effectiveGesture} pitch=${m.combinedPitch.toFixed(2)}`
+              `${effectiveGesture} curl=${m.avgCurl.toFixed(2)}`
             );
 
             onFrame({
