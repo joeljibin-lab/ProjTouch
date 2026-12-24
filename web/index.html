@@ -9,36 +9,55 @@
     body {
       margin: 0;
       font-family: system-ui, -apple-system, sans-serif;
-      background: #111318;
+      background: #0f1217;
       color: #f3f5f8;
-      padding: 16px;
-    }
-    .card {
-      max-width: 720px;
-      margin: 0 auto 16px;
-      background: #1b1f27;
-      border-radius: 14px;
       padding: 18px;
     }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .card {
+      max-width: 680px;
+      margin: 0 auto 14px;
+      background: #181d26;
+      border: 1px solid #283040;
+      border-radius: 16px;
+      padding: 18px;
+    }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
     input, button, select {
       font: inherit;
-      padding: 10px 12px;
+      padding: 11px 14px;
       border-radius: 10px;
-      border: 1px solid #323946;
-      background: #111318;
+      border: 1px solid #2f384a;
+      background: #10141b;
       color: #f3f5f8;
     }
     button { background: #3b82f6; border: none; font-weight: 600; cursor: pointer; }
-    button.secondary { background: #2c3340; }
+    button.secondary { background: #262e3d; }
+    .code-input {
+      width: 124px;
+      text-transform: uppercase;
+      letter-spacing: 3px;
+      font-weight: 700;
+      text-align: center;
+    }
+    .status-pill {
+      display: inline-block;
+      margin-top: 12px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: #121720;
+      color: #cbd5e1;
+      font-size: 0.9rem;
+    }
+    .muted { color: #9aa5b8; font-size: 0.92rem; margin: 6px 0 0; }
     video, canvas.preview {
       width: 100%;
       max-height: 360px;
-      border-radius: 10px;
+      border-radius: 12px;
       background: #000;
       margin-top: 12px;
     }
-    .muted { color: #9aa3b2; font-size: 0.92rem; }
+    details { margin-top: 10px; }
+    summary { cursor: pointer; color: #9aa5b8; font-size: 0.85rem; }
     #remoteCursor {
       display: none;
       position: fixed;
@@ -54,35 +73,42 @@
 </head>
 <body>
   <div class="card">
-    <h1 style="margin:0 0 6px">ProjTouch</h1>
-    <p class="muted" style="margin:0 0 12px">Share the pairing code between your phone and tablet to connect.</p>
+    <h1 style="margin:0 0 4px;font-size:1.5rem">ProjTouch</h1>
+    <p class="muted" style="margin:0 0 14px">Pair your phone camera with your tablet to test auto-launching YouTube.</p>
     <div class="row">
       <select id="role">
         <option value="sender">Phone (Camera)</option>
         <option value="tablet">Tablet (Display)</option>
       </select>
-      <input id="code" maxlength="6" style="text-transform:uppercase;width:120px;letter-spacing:2px;font-weight:700" />
+      <input id="code" class="code-input" maxlength="6" aria-label="Pairing code" />
       <button id="newCodeBtn" class="secondary" type="button">New Code</button>
-      <input id="signalUrl" value="wss://projtouch.onrender.com" style="flex:1;min-width:200px" />
       <button id="connectBtn" type="button">Connect</button>
     </div>
-    <p id="status" class="muted">Disconnected</p>
+    <div id="status" class="status-pill">Ready to pair</div>
+    <details>
+      <summary>Connection settings</summary>
+      <div class="row" style="margin-top:8px">
+        <input id="signalUrl" value="wss://projtouch.onrender.com" style="flex:1;min-width:220px" />
+      </div>
+    </details>
   </div>
 
   <div class="card" id="senderPanel">
     <div class="row" style="justify-content:space-between">
-      <h2 style="margin:0">Camera Touchpad</h2>
+      <h2 style="margin:0;font-size:1.15rem">Camera Touchpad</h2>
       <button id="pauseBtn" class="secondary" type="button">Pause During Video</button>
     </div>
     <video id="video" playsinline autoplay muted></video>
     <canvas id="previewCanvas" class="preview"></canvas>
-    <p id="trackerReadout" class="muted">Waiting to start rear camera…</p>
+    <p id="trackerReadout" class="muted">Rear camera starts automatically once connected.</p>
   </div>
 
   <div class="card" id="tabletPanel" style="display:none">
-    <h2 style="margin:0 0 8px">Tablet Companion</h2>
-    <p id="tabletReadout" class="muted">Waiting for your phone to connect…</p>
-    <button id="openAppBtn" class="secondary" type="button" style="display:none">Open Companion App</button>
+    <h2 style="margin:0 0 6px;font-size:1.15rem">YouTube Launch Test</h2>
+    <p id="tabletReadout" class="muted">Waiting for live stream from your phone…</p>
+    <div class="row" style="margin-top:12px">
+      <button id="openAppBtn" class="secondary" type="button" style="display:none">Open YouTube</button>
+    </div>
   </div>
 
   <div id="remoteCursor"></div>
@@ -90,6 +116,9 @@
   <script type="module">
     import { startHandTracking, stopHandTracking } from "./tracker.js?v=4";
     import { ProjTouchRTC } from "./rtc.js?v=2";
+
+    const YOUTUBE_LAUNCH_URL =
+      "intent://www.youtube.com/#Intent;scheme=https;package=com.google.android.youtube;end";
 
     const roleEl = document.getElementById("role");
     const codeEl = document.getElementById("code");
@@ -118,21 +147,19 @@
     let roomCode = "";
     let trackerCtrl = null;
     let cameraStarted = false;
-    let appLaunched = false;
+    let launchAttemptedOnStream = false;
+    let liveStreamActive = false;
     let lastSentMs = 0;
-    let clickFlashTimer = null;
 
-    function deepLinkUrl(code) {
-      return `projtouch://pair?code=${encodeURIComponent(code)}`;
-    }
-
-    function launchCompanionApp(code) {
-      const url = deepLinkUrl(code);
+    // Swap YOUTUBE_LAUNCH_URL to projtouch://pair?code=... once the companion app is installed.
+    function triggerLaunchOnceOnLivestream(forceManual = false) {
       openAppBtn.style.display = "inline-block";
-      openAppBtn.onclick = () => { window.location.href = url; };
-      if (!appLaunched) {
-        appLaunched = true;
-        window.location.href = url;
+      openAppBtn.onclick = () => {
+        window.location.href = YOUTUBE_LAUNCH_URL;
+      };
+      if (forceManual || !launchAttemptedOnStream) {
+        launchAttemptedOnStream = true;
+        window.location.href = YOUTUBE_LAUNCH_URL;
       }
     }
 
@@ -164,13 +191,12 @@
         trackerCtrl = await startHandTracking(video, previewCanvas, (frame) => {
           const now = performance.now();
           if (!frame.detected) {
-            trackerReadoutEl.textContent = `No hand detected | armed=${frame.armed ? "yes" : "no"}`;
+            trackerReadoutEl.textContent = `No hand detected • ${frame.armed ? "Ready" : "Open palm to reset"}`;
             sendPointer({ type: "pointer", x: null, y: null, gesture: "none", clickEvent: false, scrollDeltaY: 0, t: Date.now() });
             return;
           }
           trackerReadoutEl.textContent =
-            `Hand detected (${frame.delegate ?? "auto"}) | gesture=${frame.gesture} | ` +
-            `pos=(${frame.x.toFixed(2)}, ${frame.y.toFixed(2)}) | armed=${frame.armed ? "yes" : "no"}`;
+            `Hand detected • ${frame.gesture} • (${frame.x.toFixed(2)}, ${frame.y.toFixed(2)})`;
           if (frame.clickEvent || Math.abs(frame.scrollDeltaY || 0) > 0.002 || now - lastSentMs >= 33) {
             lastSentMs = now;
             sendPointer({
@@ -186,7 +212,7 @@
         });
       } catch (err) {
         cameraStarted = false;
-        trackerReadoutEl.textContent = `Camera permission needed or unavailable: ${err.message}`;
+        trackerReadoutEl.textContent = `Allow rear camera permission to start tracking (${err.message}).`;
       }
     }
 
@@ -213,21 +239,23 @@
 
     function handleTabletPointer(msg) {
       if (msg.type !== "pointer" || roleEl.value !== "tablet") return;
+
+      liveStreamActive = true;
+      statusEl.textContent = `Live stream active • Room ${roomCode}`;
+      triggerLaunchOnceOnLivestream(false);
+
       if (typeof msg.x !== "number" || typeof msg.y !== "number") {
         remoteCursor.style.display = "none";
+        tabletReadoutEl.textContent = "Stream connected • YouTube launch triggered once.";
         return;
       }
+
       const x = Math.max(0, Math.min(1, msg.x));
       const y = Math.max(0, Math.min(1, msg.y));
       remoteCursor.style.display = "block";
       remoteCursor.style.left = `${x * window.innerWidth}px`;
       remoteCursor.style.top = `${y * window.innerHeight}px`;
-      if (msg.clickEvent) {
-        remoteCursor.style.borderColor = "#22c55e";
-        clearTimeout(clickFlashTimer);
-        clickFlashTimer = setTimeout(() => { remoteCursor.style.borderColor = "#38bdf8"; }, 300);
-      }
-      tabletReadoutEl.textContent = `Connected • gesture=${msg.gesture ?? "hover"}`;
+      tabletReadoutEl.textContent = "Stream connected • YouTube launch triggered once (no clicks sent).";
     }
 
     document.getElementById("connectBtn").addEventListener("click", () => {
@@ -236,17 +264,19 @@
       if (!code) return;
 
       roomCode = code;
-      appLaunched = false;
-      statusEl.textContent = `Connecting to room ${code}…`;
+      launchAttemptedOnStream = false;
+      liveStreamActive = false;
+      statusEl.textContent = `Connecting to Room ${code}…`;
 
       rtc?.close();
       rtc = new ProjTouchRTC({
         role: roleEl.value,
         onMessage: handleTabletPointer,
         onStateChange: (s) => {
-          statusEl.textContent = `Room ${code} • ${s}`;
-          if (roleEl.value === "tablet" && (s === "connected" || s === "open")) {
-            launchCompanionApp(code);
+          if (s === "connected" || s === "open") {
+            statusEl.textContent = `Connected • Room ${code}`;
+          } else if (!liveStreamActive) {
+            statusEl.textContent = `Room ${code} • Waiting for phone`;
           }
         },
       });
@@ -262,12 +292,11 @@
         let msg;
         try { msg = JSON.parse(ev.data); } catch { return; }
         if (msg.type === "error") {
-          statusEl.textContent = "Couldn’t connect. Check the pairing code and try again.";
+          statusEl.textContent = "Couldn't join room. Check the code and try again.";
           return;
         }
         if (msg.type === "peer-joined" || msg.type === "peer-ready") {
-          statusEl.textContent = `Paired in room ${code}`;
-          if (roleEl.value === "tablet") launchCompanionApp(code);
+          statusEl.textContent = `Paired • Room ${code}`;
           if (roleEl.value === "sender") await rtc.startOffer();
           return;
         }
@@ -275,7 +304,7 @@
         await rtc.handleSignal(msg);
       };
       signalingSocket.onerror = () => {
-        statusEl.textContent = "Connection error. Check your network and try again.";
+        statusEl.textContent = "Network issue. Check connection and retry.";
       };
     });
 
