@@ -148,6 +148,7 @@
       }
     }
     roleEl.addEventListener("change", syncRolePanels);
+    syncRolePanels();
 
     async function startRearCameraOnce() {
       if (cameraStarted || roleEl.value !== "sender") return;
