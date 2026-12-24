@@ -74,7 +74,7 @@
 <body>
   <div class="card">
     <h1 style="margin:0 0 4px;font-size:1.5rem">ProjTouch</h1>
-    <p class="muted" style="margin:0 0 14px">Pair your phone camera with your tablet to test auto-launching YouTube.</p>
+    <p class="muted" style="margin:0 0 14px">Pair your phone camera with your tablet to auto-launch the companion app.</p>
     <div class="row">
       <select id="role">
         <option value="sender">Phone (Camera)</option>
@@ -104,10 +104,10 @@
   </div>
 
   <div class="card" id="tabletPanel" style="display:none">
-    <h2 style="margin:0 0 6px;font-size:1.15rem">YouTube Launch Test</h2>
+    <h2 style="margin:0 0 6px;font-size:1.15rem">Tablet Companion Launch</h2>
     <p id="tabletReadout" class="muted">Waiting for live stream from your phone…</p>
     <div class="row" style="margin-top:12px">
-      <button id="openAppBtn" class="secondary" type="button" style="display:none">Open YouTube</button>
+      <button id="openAppBtn" class="secondary" type="button" style="display:none">Open Companion App</button>
     </div>
   </div>
 
@@ -116,8 +116,6 @@
   <script type="module">
     import { startHandTracking, stopHandTracking } from "./tracker.js?v=4";
     import { ProjTouchRTC } from "./rtc.js?v=2";
-
-    const YOUTUBE_LAUNCH_URL = `projtouch://pair?code=${encodeURIComponent(roomCode)}`;
 
     const roleEl = document.getElementById("role");
     const codeEl = document.getElementById("code");
@@ -150,15 +148,19 @@
     let liveStreamActive = false;
     let lastSentMs = 0;
 
-    // Swap YOUTUBE_LAUNCH_URL to projtouch://pair?code=... once the companion app is installed.
+    function companionLaunchUrl(code) {
+      return `projtouch://pair?code=${encodeURIComponent(code)}`;
+    }
+
     function triggerLaunchOnceOnLivestream(forceManual = false) {
+      const url = companionLaunchUrl(roomCode);
       openAppBtn.style.display = "inline-block";
       openAppBtn.onclick = () => {
-        window.location.href = YOUTUBE_LAUNCH_URL;
+        window.location.href = url;
       };
       if (forceManual || !launchAttemptedOnStream) {
         launchAttemptedOnStream = true;
-        window.location.href = YOUTUBE_LAUNCH_URL;
+        window.location.href = url;
       }
     }
 
@@ -245,7 +247,7 @@
 
       if (typeof msg.x !== "number" || typeof msg.y !== "number") {
         remoteCursor.style.display = "none";
-        tabletReadoutEl.textContent = "Stream connected • YouTube launch triggered once.";
+        tabletReadoutEl.textContent = "Stream connected • Companion app launch triggered once.";
         return;
       }
 
@@ -254,7 +256,7 @@
       remoteCursor.style.display = "block";
       remoteCursor.style.left = `${x * window.innerWidth}px`;
       remoteCursor.style.top = `${y * window.innerHeight}px`;
-      tabletReadoutEl.textContent = "Stream connected • YouTube launch triggered once (no clicks sent).";
+      tabletReadoutEl.textContent = "Stream connected • Companion app launch triggered once.";
     }
 
     document.getElementById("connectBtn").addEventListener("click", () => {
