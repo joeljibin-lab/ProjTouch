@@ -49,6 +49,17 @@
       font-size: 0.9rem;
     }
     .muted { color: #9aa5b8; font-size: 0.92rem; margin: 6px 0 0; }
+    .notice {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #121720;
+      border: 1px solid #263042;
+      color: #b7c2d4;
+      font-size: 0.85rem;
+      line-height: 1.45;
+    }
+    .notice strong { color: #e2e8f0; }
     video, canvas.preview {
       width: 100%;
       max-height: 360px;
@@ -56,8 +67,8 @@
       background: #000;
       margin-top: 12px;
     }
-    details { margin-top: 10px; }
-    summary { cursor: pointer; color: #9aa5b8; font-size: 0.85rem; }
+    details { margin-top: 12px; }
+    summary { cursor: pointer; color: #9aa5b8; font-size: 0.88rem; }
     #remoteCursor {
       display: none;
       position: fixed;
@@ -95,6 +106,9 @@
       <div class="row" style="margin-top:8px">
         <input id="signalUrl" value="wss://projtouch.onrender.com" style="flex:1;min-width:220px" />
       </div>
+      <div class="notice">
+        <strong>Signaling relay URL:</strong> This WebSocket endpoint pairs your devices and forwards control messages; it is not a permanent personal account. You can replace it with your own self-hosted <code>wss://</code> server or local relay at any time. <strong>Usage &amp; limits:</strong> Default public/free-tier relays are typically subject to instance-hour, bandwidth, concurrency, and rate limits—please do not exceed fair-use caps or rely on the default endpoint for high-volume or production traffic.
+      </div>
     </details>
   </div>
 
@@ -106,6 +120,9 @@
     <video id="video" playsinline autoplay muted></video>
     <canvas id="previewCanvas" class="preview"></canvas>
     <p id="trackerReadout" class="muted">Rear camera starts automatically once connected.</p>
+    <div class="notice">
+      <strong>Privacy &amp; telemetry notice:</strong> Hand tracking runs locally in this browser session. Only lightweight control data—cursor coordinates (<code>x</code>, <code>y</code>), gesture state, click events, and scroll deltas—is transmitted to pair and control the target device. Camera frames, photos, and video streams are never uploaded to the signaling server.
+    </div>
   </div>
 
   <div class="card" id="tabletPanel" style="display:none">
