@@ -1,261 +1,243 @@
 import {
   FilesetResolver,
   HandLandmarker,
-} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs";
+} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm";
 
+const WASM_URL =
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 const MODEL_URL =
-  "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task";
+  "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+// Anti-false-hand gate (ignores tiny background hands in video/rooms)
+const MIN_PALM_SCALE = 0.085;
+const PERSIST_FRAMES = 3;
+
+// Lower = earlier click while closing (was ~tight fist). Tune 0.52–0.65 to taste.
+const EARLY_CURL_THRESHOLD = 0.56;
+const MIN_CURLED_FINGERS = 3;
 
 let landmarker = null;
-let activeDelegate = null;
 let rafId = null;
-let lastVideoTime = -1;
+let running = false;
+let paused = false;
 
 function dist2D(a, b) {
-  return Math.hypot(a.x - b.x, a.y - b.y);
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  return Math.hypot(dx, dy);
 }
 
-function clamp01(v) {
-  return Math.max(0, Math.min(1, v));
-}
-
-function getPalmScale(lm) {
-  return dist2D(lm[0], lm[9]);
-}
-
-function getFingerExtensionRatios(lm) {
+function computeCurlMetrics(lm) {
   const wrist = lm[0];
-  const palmScale = Math.max(getPalmScale(lm), 1e-4);
-  const fingers = [
-    [5, 6, 8],
-    [9, 10, 12],
-    [13, 14, 16],
-    [17, 18, 20],
-  ];
-  const extensions = fingers.map(([, pip, tip]) => (
-    dist2D(lm[tip], wrist) / palmScale - dist2D(lm[pip], wrist) / palmScale
-  ));
-  const thumbExtension = dist2D(lm[4], lm[5]) / palmScale;
-  return { extensions, thumbExtension };
-}
+  const indexMcp = lm[5];
+  const middleMcp = lm[9];
+  const pinkyMcp = lm[17];
 
-function isOpenPalm(lm) {
-  const { extensions, thumbExtension } = getFingerExtensionRatios(lm);
-  return extensions.filter((d) => d > 0.22).length >= 3 && thumbExtension > 0.22;
-}
-
-function isClosedFist(lm) {
-  const { extensions, thumbExtension } = getFingerExtensionRatios(lm);
-  return extensions.filter((d) => d < 0.09).length >= 3 && thumbExtension < 0.58;
-}
-
-function getPalmCursor(lm) {
-  const pts = [lm[0], lm[5], lm[9], lm[13], lm[17]];
-  let x = 0, y = 0;
-  for (const p of pts) { x += p.x; y += p.y; }
-  return { x: clamp01(x / pts.length), y: clamp01(y / pts.length) };
-}
-
-export async function initHandTracker() {
-  if (landmarker) return landmarker;
-  const vision = await FilesetResolver.forVisionTasks(
-    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm"
+  const palmScale = Math.max(
+    dist2D(wrist, middleMcp),
+    dist2D(indexMcp, pinkyMcp) * 0.85,
+    1e-5
   );
-  for (const delegate of ["GPU", "CPU"]) {
-    try {
-      landmarker = await HandLandmarker.createFromOptions(vision, {
-        baseOptions: { modelAssetPath: MODEL_URL, delegate },
-        runningMode: "VIDEO",
-        numHands: 1,
-        minHandDetectionConfidence: 0.72,
-        minHandPresenceConfidence: 0.72,
-        minTrackingConfidence: 0.68,
-      });
-      activeDelegate = delegate;
-      return landmarker;
-    } catch {
-      if (delegate === "CPU") throw new Error("Failed to initialize HandLandmarker");
+
+  // Compare tip-to-wrist vs MCP-to-wrist for index(8), middle(12), ring(16), pinky(20)
+  const fingers = [
+    [5, 8],
+    [9, 12],
+    [13, 16],
+    [17, 20],
+  ];
+
+  let curledCount = 0;
+  let curlSum = 0;
+
+  for (const [mcpIdx, tipIdx] of fingers) {
+    const mcpDist = Math.max(dist2D(wrist, lm[mcpIdx]), 1e-5);
+    const tipDist = dist2D(wrist, lm[tipIdx]);
+    // Open hand: tipDist is ~1.7-2.2x mcpDist. Closing hand: drops toward <=1.0x.
+    const ratio = tipDist / mcpDist;
+    const curl = Math.max(0, Math.min(1, (2.0 - ratio) / 1.05));
+    curlSum += curl;
+    if (curl >= EARLY_CURL_THRESHOLD) curledCount += 1;
+  }
+
+  const avgCurl = curlSum / fingers.length;
+  const isCurled = curledCount >= MIN_CURLED_FINGERS || avgCurl >= EARLY_CURL_THRESHOLD + 0.06;
+
+  // Center of palm/knuckles for stable cursor coordinates
+  const cx = (wrist.x + indexMcp.x + middleMcp.x + pinkyMcp.x) / 4;
+  const cy = (wrist.y + indexMcp.y + middleMcp.y + pinkyMcp.y) / 4;
+
+  return { palmScale, avgCurl, curledCount, isCurled, x: cx, y: cy };
+}
+
+function drawPreview(canvas, video, lm, stateText) {
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const w = video.videoWidth || 640;
+  const h = video.videoHeight || 360;
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(video, 0, 0, w, h);
+
+  if (lm) {
+    ctx.fillStyle = "#38bdf8";
+    for (const pt of lm) {
+      ctx.beginPath();
+      ctx.arc(pt.x * w, pt.y * h, 4, 0, Math.PI * 2);
+      ctx.fill();
     }
+  }
+
+  if (stateText) {
+    ctx.fillStyle = "rgba(15, 18, 23, 0.75)";
+    ctx.fillRect(10, 10, 260, 28);
+    ctx.fillStyle = "#f3f5f8";
+    ctx.font = "13px system-ui, sans-serif";
+    ctx.fillText(stateText, 18, 29);
   }
 }
 
-export function getTrackerDelegate() {
-  return activeDelegate;
-}
-
-export async function startHandTracking(videoEl, canvasEl, onFrame, options = {}) {
+export async function startHandTracking(videoEl, previewCanvas, onFrame) {
   stopHandTracking();
-  const detector = await initHandTracker();
-  const ctx = canvasEl ? canvasEl.getContext("2d") : null;
 
-  const MIN_PALM_SCALE = options.minPalmScale ?? 0.09; // filters distant movie hands
-  const PRESENCE_FRAMES = options.presenceFrames ?? 3;
-  const CLICK_SETTLE_MS = options.clickSettleMs ?? 140;
-  const SCROLL_DEADBAND_Y = options.scrollDeadbandY ?? 0.035;
-  const CLICK_COOLDOWN_MS = options.cooldownMs ?? 350;
-  const OPEN_REARM_FRAMES = options.openRearmFrames ?? 3;
-  const MISSING_RESET_FRAMES = options.missingResetFrames ?? 5;
+  if (!landmarker) {
+    const vision = await FilesetResolver.forVisionTasks(WASM_URL);
+    landmarker = await HandLandmarker.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath: MODEL_URL,
+        delegate: "GPU",
+      },
+      runningMode: "VIDEO",
+      numHands: 1,
+      minHandDetectionConfidence: 0.5,
+      minHandPresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5,
+    });
+  }
 
-  let paused = false;
-  let smoothCursor = null;
-  let fistAnchor = null;
-  let lastScrollY = null;
-  let fistStartMs = 0;
-  let lastClickMs = -9999;
-  let armed = true;
-  let mode = "hover";
-  let seenStreak = 0;
-  let openStreak = 0;
-  let missingStreak = 0;
+  running = true;
+  paused = false;
 
-  const resetCycle = () => {
-    armed = true;
-    mode = "hover";
-    fistAnchor = null;
-    lastScrollY = null;
-    fistStartMs = 0;
-  };
+  let seenFrames = 0;
+  let smoothX = null;
+  let smoothY = null;
+  let prevCurled = false;
+  let armed = true; // Must open palm once after a click before another click can arm
+  let lastVideoTime = -1;
 
-  const loop = (now) => {
-    if (!paused && videoEl.readyState >= 2 && videoEl.currentTime !== lastVideoTime) {
+  const tick = () => {
+    if (!running) return;
+
+    if (paused) {
+      rafId = requestAnimationFrame(tick);
+      return;
+    }
+
+    if (videoEl.readyState >= 2 && videoEl.currentTime !== lastVideoTime) {
       lastVideoTime = videoEl.currentTime;
+      const nowMs = performance.now();
+      const res = landmarker.detectForVideo(videoEl, nowMs);
+      const lm = res?.landmarks?.[0] || null;
 
-      if (canvasEl && (canvasEl.width !== videoEl.videoWidth || canvasEl.height !== videoEl.videoHeight)) {
-        canvasEl.width = videoEl.videoWidth || 640;
-        canvasEl.height = videoEl.videoHeight || 480;
-      }
-
-      let lm = null;
-      try {
-        lm = detector.detectForVideo(videoEl, now)?.landmarks?.[0] ?? null;
-      } catch {
-        lm = null;
-      }
-
-      if (ctx && canvasEl) {
-        ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
-        ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
-      }
-
-      const validForegroundHand = lm && lm.length >= 21 && getPalmScale(lm) >= MIN_PALM_SCALE;
-      if (validForegroundHand) {
-        seenStreak += 1;
-        missingStreak = 0;
-      } else {
-        seenStreak = 0;
-        missingStreak += 1;
-      }
-
-      if (validForegroundHand && seenStreak >= PRESENCE_FRAMES) {
-        const rawCursor = getPalmCursor(lm);
-        smoothCursor = smoothCursor
-          ? {
-              x: clamp01(smoothCursor.x * 0.65 + rawCursor.x * 0.35),
-              y: clamp01(smoothCursor.y * 0.65 + rawCursor.y * 0.35),
-            }
-          : rawCursor;
-
-        const openPalm = isOpenPalm(lm);
-        const closedFist = isClosedFist(lm);
-        let clickEvent = false;
-        let scrollDeltaY = 0;
-        let outX = smoothCursor.x;
-        let outY = smoothCursor.y;
-
-        if (openPalm) {
-          openStreak += 1;
-          if (openStreak >= OPEN_REARM_FRAMES) resetCycle();
-          mode = armed ? "hover" : "idle";
-        } else {
-          openStreak = 0;
-          if (closedFist) {
-            if (!fistAnchor) {
-              fistAnchor = { ...smoothCursor };
-              lastScrollY = smoothCursor.y;
-              fistStartMs = now;
-              if (armed) mode = "fist_pending";
-            } else {
-              const movedY = Math.abs(smoothCursor.y - fistAnchor.y);
-              if (mode === "scroll" || movedY >= SCROLL_DEADBAND_Y) {
-                mode = "scroll";
-                scrollDeltaY = smoothCursor.y - lastScrollY;
-                lastScrollY = smoothCursor.y;
-                outX = fistAnchor.x;
-                outY = smoothCursor.y;
-              } else if (
-                armed &&
-                mode === "fist_pending" &&
-                now - fistStartMs >= CLICK_SETTLE_MS &&
-                now - lastClickMs >= CLICK_COOLDOWN_MS
-              ) {
-                clickEvent = true;
-                lastClickMs = now;
-                armed = false;
-                mode = "clicked";
-                outX = fistAnchor.x;
-                outY = fistAnchor.y;
-              } else if (!armed && mode !== "scroll") {
-                mode = "clicked";
-                outX = fistAnchor.x;
-                outY = fistAnchor.y;
-              }
-            }
-          } else {
-            fistAnchor = null;
-            lastScrollY = null;
-            fistStartMs = 0;
-            mode = armed ? "hover" : "idle";
-          }
-        }
-
-        if (ctx && canvasEl) {
-          ctx.fillStyle = clickEvent ? "#facc15" : mode === "scroll" ? "#a855f7" : mode === "clicked" ? "#22c55e" : openPalm ? "#38bdf8" : "#94a3b8";
-          for (const pt of lm) {
-            ctx.beginPath();
-            ctx.arc(pt.x * canvasEl.width, pt.y * canvasEl.height, 4, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-
-        onFrame?.({
-          detected: true,
-          armed,
-          gesture: clickEvent ? "click" : mode,
-          clickEvent,
-          scrollDeltaY,
-          space: "touchpad",
-          delegate: activeDelegate,
-          x: outX,
-          y: outY,
-        });
-      } else {
-        if (missingStreak >= MISSING_RESET_FRAMES) resetCycle();
-        onFrame?.({
+      if (!lm) {
+        seenFrames = 0;
+        smoothX = null;
+        smoothY = null;
+        prevCurled = false;
+        drawPreview(previewCanvas, videoEl, null, "No hand");
+        onFrame({
           detected: false,
           armed,
           gesture: "none",
-          clickEvent: false,
-          scrollDeltaY: 0,
-          space: "touchpad",
-          delegate: activeDelegate,
           x: null,
           y: null,
+          clickEvent: false,
+          scrollDeltaY: 0,
         });
+      } else {
+        const m = computeCurlMetrics(lm);
+
+        if (m.palmScale < MIN_PALM_SCALE) {
+          seenFrames = 0;
+          drawPreview(previewCanvas, videoEl, lm, "Background hand ignored");
+          onFrame({
+            detected: false,
+            armed,
+            gesture: "none",
+            x: null,
+            y: null,
+            clickEvent: false,
+            scrollDeltaY: 0,
+          });
+        } else {
+          seenFrames += 1;
+          if (seenFrames >= PERSIST_FRAMES) {
+            // Mirror X so moving hand right feels natural on screen
+            const rawX = 1 - Math.max(0, Math.min(1, m.x));
+            const rawY = Math.max(0, Math.min(1, m.y));
+
+            smoothX = smoothX === null ? rawX : smoothX * 0.65 + rawX * 0.35;
+            smoothY = smoothY === null ? rawY : smoothY * 0.65 + rawY * 0.35;
+
+            if (!m.isCurled) {
+              armed = true;
+            }
+
+            // Early click triggers as soon as hand starts closing (before a full fist)
+            const risingEdgeCurl = m.isCurled && !prevCurled;
+            const clickEvent = risingEdgeCurl && armed;
+            if (clickEvent) {
+              armed = false;
+            }
+
+            const gesture = m.isCurled ? "fist" : "open";
+            prevCurled = m.isCurled;
+
+            drawPreview(
+              previewCanvas,
+              videoEl,
+              lm,
+              `${gesture} curl=${m.avgCurl.toFixed(2)} fingers=${m.curledCount}`
+            );
+
+            onFrame({
+              detected: true,
+              armed,
+              gesture,
+              x: smoothX,
+              y: smoothY,
+              curlScore: m.avgCurl,
+              clickEvent,
+              scrollDeltaY: 0,
+            });
+          }
+        }
       }
     }
-    rafId = requestAnimationFrame(loop);
+
+    rafId = requestAnimationFrame(tick);
   };
 
-  rafId = requestAnimationFrame(loop);
+  rafId = requestAnimationFrame(tick);
+
   return {
-    setPaused(v) { paused = Boolean(v); },
+    setPaused(v) {
+      paused = Boolean(v);
+    },
   };
 }
 
 export function stopHandTracking() {
+  running = false;
+  paused = false;
   if (rafId !== null) {
     cancelAnimationFrame(rafId);
     rafId = null;
   }
-  lastVideoTime = -1;
 }

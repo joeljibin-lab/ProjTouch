@@ -61,13 +61,18 @@
     #remoteCursor {
       display: none;
       position: fixed;
-      width: 24px;
-      height: 24px;
-      border-radius: 50%;
-      border: 3px solid #38bdf8;
-      transform: translate(-50%, -50%);
+      width: 30px;
+      height: 30px;
+      transform: translate(-4px, -2px);
       pointer-events: none;
       z-index: 1001;
+      background: no-repeat center / contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Cpath d='M4 2 L24 14 L14 16 L19 25 L15 27 L10 18 L4 23 Z' fill='%2338bdf8' stroke='%23090d14' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E");
+      filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.75));
+      transition: transform 80ms ease-out;
+    }
+    #remoteCursor.clicking {
+      transform: translate(-4px, -2px) scale(0.82);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Cpath d='M4 2 L24 14 L14 16 L19 25 L15 27 L10 18 L4 23 Z' fill='%2322c55e' stroke='%23090d14' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E");
     }
   </style>
 </head>
@@ -114,7 +119,7 @@
   <div id="remoteCursor"></div>
 
   <script type="module">
-    import { startHandTracking, stopHandTracking } from "./tracker.js?v=4";
+    import { startHandTracking, stopHandTracking } from "./tracker.js?v=5";
     import { ProjTouchRTC } from "./rtc.js?v=2";
 
     const roleEl = document.getElementById("role");
@@ -129,6 +134,13 @@
     const remoteCursor = document.getElementById("remoteCursor");
     const video = document.getElementById("video");
     const previewCanvas = document.getElementById("previewCanvas");
+
+    const SCROLL_STEP = 0.35;          // Flip to -0.35 if up/down feels inverted
+    const SCROLL_TRIGGER_DY = 0.04;    // Vertical distance from anchor for a step
+    const SCROLL_CANCEL_DY = 0.035;    // Moving this far during grace window cancels click -> scrolls
+    const PENDING_CLICK_MS = 160;      // Grace window to tell click apart from fist-scroll
+    const SCROLL_COOLDOWN_MS = 450;
+    const CLICK_COOLDOWN_MS = 450;
 
     const CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     function randomCode() {
@@ -147,6 +159,37 @@
     let launchAttemptedOnStream = false;
     let liveStreamActive = false;
     let lastSentMs = 0;
+    let lastScrollSentMs = 0;
+    let lastClickMs = 0;
+    let scrollAnchorY = null;
+    let scrollModeActive = false;
+    let pendingClick = null; // { x, y, startedAt, timer }
+    let clickFlashTimer = null;
+
+    function clearPendingClick() {
+      if (pendingClick?.timer) {
+        clearTimeout(pendingClick.timer);
+      }
+      pendingClick = null;
+    }
+
+    function commitPendingClick() {
+      if (!pendingClick) return;
+      const { x, y } = pendingClick;
+      clearPendingClick();
+      const now = performance.now();
+      if (now - lastClickMs < CLICK_COOLDOWN_MS) return;
+      lastClickMs = now;
+      sendPointer({
+        type: "pointer",
+        x,
+        y,
+        gesture: "click",
+        clickEvent: true,
+        scrollDeltaY: 0,
+        t: Date.now(),
+      });
+    }
 
     function companionLaunchUrl(code) {
       return `projtouch://pair?code=${encodeURIComponent(code)}`;
@@ -171,6 +214,7 @@
       if (!isSender) {
         stopHandTracking();
         cameraStarted = false;
+        clearPendingClick();
       } else {
         remoteCursor.style.display = "none";
       }
@@ -192,21 +236,93 @@
         trackerCtrl = await startHandTracking(video, previewCanvas, (frame) => {
           const now = performance.now();
           if (!frame.detected) {
+            clearPendingClick();
+            scrollAnchorY = null;
+            scrollModeActive = false;
             trackerReadoutEl.textContent = `No hand detected • ${frame.armed ? "Ready" : "Open palm to reset"}`;
-            sendPointer({ type: "pointer", x: null, y: null, gesture: "none", clickEvent: false, scrollDeltaY: 0, t: Date.now() });
+            sendPointer({
+              type: "pointer",
+              x: null,
+              y: null,
+              gesture: "none",
+              clickEvent: false,
+              scrollDeltaY: 0,
+              t: Date.now(),
+            });
             return;
           }
+
+          const isFistLike = frame.gesture === "fist" || frame.gesture === "scroll";
+
+          // Start grace window on early-click edge so moving into a scroll cancels the tap
+          if (frame.clickEvent && now - lastClickMs >= CLICK_COOLDOWN_MS) {
+            clearPendingClick();
+            pendingClick = {
+              x: frame.x,
+              y: frame.y,
+              startedAt: now,
+              timer: setTimeout(commitPendingClick, PENDING_CLICK_MS),
+            };
+          }
+
+          let scrollDeltaY = 0;
+          let outX = frame.x;
+          let outY = frame.y;
+
+          if (isFistLike) {
+            if (scrollAnchorY === null) {
+              scrollAnchorY = frame.y;
+            }
+            const dyFromAnchor = frame.y - scrollAnchorY;
+
+            // If user starts dragging vertically during the grace window, cancel the click
+            if (pendingClick && Math.abs(frame.y - pendingClick.y) >= SCROLL_CANCEL_DY) {
+              clearPendingClick();
+              scrollModeActive = true;
+              scrollAnchorY = pendingClick ? pendingClick.y : frame.y;
+            }
+
+            if (scrollModeActive || Math.abs(dyFromAnchor) >= SCROLL_TRIGGER_DY) {
+              scrollModeActive = true;
+              clearPendingClick();
+              if (Math.abs(dyFromAnchor) >= SCROLL_TRIGGER_DY && now - lastScrollSentMs >= SCROLL_COOLDOWN_MS) {
+                scrollDeltaY = dyFromAnchor > 0 ? SCROLL_STEP : -SCROLL_STEP;
+                scrollAnchorY = frame.y;
+                lastScrollSentMs = now;
+              }
+            }
+
+            if (pendingClick) {
+              outX = pendingClick.x;
+              outY = pendingClick.y;
+            }
+          } else {
+            // Opened hand: if a pending click was waiting and hand stayed still, commit it
+            if (pendingClick) {
+              commitPendingClick();
+            }
+            scrollAnchorY = null;
+            scrollModeActive = false;
+          }
+
+          const modeLabel = scrollModeActive
+            ? "scroll-hold"
+            : pendingClick
+              ? "click-pending"
+              : frame.gesture;
+
           trackerReadoutEl.textContent =
-            `Hand detected • ${frame.gesture} • (${frame.x.toFixed(2)}, ${frame.y.toFixed(2)})`;
-          if (frame.clickEvent || Math.abs(frame.scrollDeltaY || 0) > 0.002 || now - lastSentMs >= 33) {
+            `Hand detected • ${modeLabel} • (${outX.toFixed(2)}, ${outY.toFixed(2)})`;
+
+          if (scrollDeltaY !== 0 || now - lastSentMs >= 33) {
             lastSentMs = now;
             sendPointer({
               type: "pointer",
-              x: frame.x,
-              y: frame.y,
-              gesture: frame.gesture,
-              clickEvent: Boolean(frame.clickEvent),
-              scrollDeltaY: Number(frame.scrollDeltaY || 0),
+              x: outX,
+              y: outY,
+              gesture: scrollModeActive ? "scroll" : frame.gesture,
+              clickEvent: false,
+              scrollDeltaY,
               t: Date.now(),
             });
           }
@@ -256,6 +372,13 @@
       remoteCursor.style.display = "block";
       remoteCursor.style.left = `${x * window.innerWidth}px`;
       remoteCursor.style.top = `${y * window.innerHeight}px`;
+
+      if (msg.clickEvent) {
+        remoteCursor.classList.add("clicking");
+        clearTimeout(clickFlashTimer);
+        clickFlashTimer = setTimeout(() => remoteCursor.classList.remove("clicking"), 300);
+      }
+
       tabletReadoutEl.textContent = "Stream connected • Companion app launch triggered once.";
     }
 
@@ -267,6 +390,9 @@
       roomCode = code;
       launchAttemptedOnStream = false;
       liveStreamActive = false;
+      scrollAnchorY = null;
+      scrollModeActive = false;
+      clearPendingClick();
       statusEl.textContent = `Connecting to Room ${code}…`;
 
       rtc?.close();
@@ -310,6 +436,7 @@
     });
 
     window.addEventListener("beforeunload", () => {
+      clearPendingClick();
       stopHandTracking();
       rtc?.close();
       signalingSocket?.close();
