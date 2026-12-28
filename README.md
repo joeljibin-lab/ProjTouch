@@ -36,6 +36,15 @@ ProjTouch lets a phone send pointer coordinates, clicks, and scroll steps to an 
 
 ---
 
+### 🚀 Try the Companion App (Pre-Built APK)
+
+Skip the setup! If you want to test the Android companion app right away without cloning the source code or building the Gradle project in Android Studio yourself, you can grab the ready-to-install build from GitHub Releases:
+
+- 👉 **[Download the Pre-Built ProjTouch Companion APK](https://github.com/joeljibin-lab/ProjTouch/releases/tag/v1.0.0)** 
+- 📦 **File Size:** 7.16 MB.
+- 📱 **Quick Install:** Download the APK to your Android tablet, allow sideloading when prompted by your browser, enable **ProjTouch Accessibility Service** in Android Settings, and pair using your room code or `projtouch://` link.
+  
+---
 ## Authorship & AI Usage Breakdown
 
 - **My Input (Direction, Constraints & Verification):** Project concept, UI/control layout choices, dropping drag lock, default toggle states (only Haptic pulse checked), generic Bluetooth controller testing expectations, on-demand wake preference, self-hosting/privacy requirements, and manual testing.
