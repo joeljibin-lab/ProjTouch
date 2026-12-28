@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">ProjTouch Companion</string>
+    <string name="accessibility_service_description">Lets ProjTouch perform taps and scrolls on your screen from your paired phone camera.</string>
+</resources>
