@@ -2,7 +2,7 @@
 
 ProjTouch is an open-source remote input passion project created to explore a practical question:
 
-**Could a phone browser act as a simple, browser-based remote controller for an Android tablet—combining client-side hand tracking, an analog joystick, and Bluetooth gamepad input?**
+**Could a phone browser act as a simple, browser-based remote controller for an Android tablet, combining client-side hand tracking, an analog joystick, and Bluetooth gamepad input?**
 
 The result is an experimental prototype pairing a web controller (`web/index.html`) with a WebSocket signaling relay, WebRTC data-channel support, and an Android `AccessibilityService` companion app. A Windows companion app has not been built yet and remains only a possible future endeavor.
 
