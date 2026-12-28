@@ -16,7 +16,7 @@ The name **ProjTouch** comes from a straightforward idea: turning a projector se
 
 - **Where it started:** The original goal was to point a phone's rear camera at a projected image so hand and finger positions could act like touch input on a big display without buying commercial interactive hardware.
 - **How testing shaped it:** Early experiments leaned on local browser-based pairing, WebRTC/WebSocket transport, and an Android tablet as a practical stand-in target during development.
-- **What it actually became:** Framing, lighting, and gesture edge cases pushed the project from "projected-screen touch" into a multi-mode remote input prototype—keeping local camera hand tracking alongside a deterministic joystick fallback, Bluetooth gamepad support, and an Android `AccessibilityService` companion.
+- **What it actually became:** Framing, lighting, and gesture edge cases pushed the project from "projected-screen touch" into a multi-mode remote input prototype, keeping local camera hand tracking alongside a deterministic joystick fallback, Bluetooth gamepad support, and an Android `AccessibilityService` companion.
 
 ---
 
