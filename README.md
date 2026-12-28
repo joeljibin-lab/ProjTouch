@@ -6,7 +6,7 @@ ProjTouch is an open-source remote input passion project created to explore a pr
 
 The result is an experimental prototype pairing a web controller (`web/index.html`) with a WebSocket signaling relay, WebRTC data-channel support, and an Android `AccessibilityService` companion app. A Windows companion app has not been built yet and remains only a possible future endeavor.
 
-> Project context: I created the concept, requirements, feature direction, testing process, and iterative design of this project. AI coding assistants were used heavily to write and debug the implementation across `web/index.html`, the Android/Kotlin companion, and the wiring/polling logic—so I do not claim the codebase is handwritten from scratch. At the same time, the core product decisions came from my own input.
+> Project context: I created the concept, requirements, feature direction, testing process, and iterative design of this project. AI coding assistants were used heavily to write and debug the implementation across `web/index.html`, the Android/Kotlin companion, and the wiring/polling logic, so I do not claim the codebase is handwritten from scratch. At the same time, the core product decisions came from my own input.
 
 ---
 
